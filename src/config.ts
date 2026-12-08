@@ -42,7 +42,7 @@ export function loadConfig(
   } catch {
     throw new ConfigError("agentsmd.config.json is not valid JSON");
   }
-  if (typeof parsed !== "object" || parsed === null) {
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new ConfigError("agentsmd.config.json must be an object");
   }
   const obj = parsed as Record<string, unknown>;
@@ -55,7 +55,7 @@ export function loadConfig(
   }
   if (obj["budgets"] !== undefined) {
     const b = obj["budgets"];
-    if (typeof b !== "object" || b === null) {
+    if (typeof b !== "object" || b === null || Array.isArray(b)) {
       throw new ConfigError("budgets must be an object");
     }
     const bytes = (b as Record<string, unknown>)["codexChainBytes"];
