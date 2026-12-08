@@ -19574,16 +19574,22 @@ var codexBudgetRule = {
 function parseMarkdown(text) {
   const lines = [];
   const raw = text.split(/\r?\n/);
-  let inFence = false;
+  let fence = null;
   for (let i = 0; i < raw.length; i++) {
     const line = raw[i] ?? "";
     const n = i + 1;
-    if (line.startsWith("```") || line.startsWith("~~~")) {
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const marker = match?.[1];
+    const rest = match?.[2] ?? "";
+    if (fence !== null) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length && /^[ \t]*$/.test(rest)) {
+        fence = null;
+      }
       lines.push({ n, kind: "fence", text: line });
-      inFence = !inFence;
       continue;
     }
-    if (inFence) {
+    if (marker && (marker[0] !== "`" || !rest.includes("`"))) {
+      fence = marker;
       lines.push({ n, kind: "fence", text: line });
       continue;
     }
