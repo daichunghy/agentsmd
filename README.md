@@ -184,6 +184,8 @@ PR checks, a weekly cron example, and pinning notes.
 
 ## 🤝 Contributing
 
+New here? Start with [good first issues](https://github.com/daichunghy/agentsmd/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22), or try the CLI on a repository you control and report a reproducible issue. The [contributor guide](.github/CONTRIBUTING.md) explains setup, focused tests, and how to coordinate a first pull request. Contributions are reviewed for usefulness and correctness.
+
 `npm run verify` must pass (typecheck, build, action bundle, tests,
 golden fixtures, determinism, parity, process gates). MIT.
 
