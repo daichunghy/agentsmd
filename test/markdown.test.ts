@@ -30,6 +30,54 @@ describe("parseMarkdown", () => {
     expect(doc.lines[0]?.kind).toBe("comment");
   });
 
+  it("keeps an opposite delimiter inside the opening fence", () => {
+    const input = ["```md","~~~","# example","~~~","```","# real"].join("\n");
+    const doc = parseMarkdown(input);
+    expect(doc.lines.map((l) => l.kind)).toEqual(["fence","fence","fence","fence","fence","heading"]);
+    expect(doc.lines.map((l) => l.text)).toEqual(input.split("\n"));
+    expect(doc.lines.map((l) => l.n)).toEqual([1,2,3,4,5,6]);
+  });
+
+  it("requires a closing fence at least as long as the opener", () => {
+    const input = ["````md","```","- example","`````","- real"].join("\n");
+    const doc = parseMarkdown(input);
+    expect(doc.lines.map((l) => l.kind)).toEqual(["fence","fence","fence","fence","list"]);
+    expect(doc.lines.map((l) => l.text)).toEqual(input.split("\n"));
+    expect(doc.lines.map((l) => l.n)).toEqual([1,2,3,4,5]);
+  });
+
+  it("rejects a closing fence with non-whitespace suffix", () => {
+    const input = ["~~~text","~~~ not a closer","# example","  ~~~~\t","# real"].join("\n");
+    const doc = parseMarkdown(input);
+    expect(doc.lines.map((l) => l.kind)).toEqual(["fence","fence","fence","fence","heading"]);
+    expect(doc.lines.map((l) => l.text)).toEqual(input.split("\n"));
+    expect(doc.lines.map((l) => l.n)).toEqual([1,2,3,4,5]);
+  });
+
+  it("allows up to three leading spaces on fences", () => {
+    const input = ["   ```sh","npm run build"," ```","plain"].join("\n");
+    const doc = parseMarkdown(input);
+    expect(doc.lines.map((l) => l.kind)).toEqual(["fence","fence","fence","text"]);
+    expect(doc.lines.map((l) => l.text)).toEqual(input.split("\n"));
+    expect(doc.lines.map((l) => l.n)).toEqual([1,2,3,4]);
+  });
+
+  it("does not open a backtick fence with a backtick in its info string", () => {
+    const input = ["```bad`info","# real"].join("\n");
+    const doc = parseMarkdown(input);
+    expect(doc.lines.map((l) => l.kind)).toEqual(["text","heading"]);
+    expect(doc.lines.map((l) => l.text)).toEqual(input.split("\n"));
+    expect(doc.lines.map((l) => l.n)).toEqual([1,2]);
+  });
+
+  it("keeps an unclosed fence open to EOF", () => {
+    const input = ["~~~","- example","# still fenced"].join("\n");
+    const doc = parseMarkdown(input);
+    expect(doc.lines.map((l) => l.kind)).toEqual(["fence","fence","fence"]);
+    expect(doc.lines.map((l) => l.text)).toEqual(input.split("\n"));
+    expect(doc.lines.map((l) => l.n)).toEqual([1,2,3]);
+  });
+
   it("headingOf returns level and normalized title", () => {
     const doc = parseMarkdown("## Setup & Install\n");
     expect(headingOf(doc.lines[0]!)).toEqual({
