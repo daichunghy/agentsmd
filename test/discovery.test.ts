@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { ConfigError, loadConfig } from "../src/config.js";
 import { buildInventory, findRepoRoot } from "../src/discovery.js";
-import { lint } from "../src/lint.js";
+import { contextFromCwd, lint } from "../src/lint.js";
+import { codexChain } from "../src/targets/codex.js";
 import { MemFs } from "./helpers.js";
 
 const TREE: Record<string, string> = {
@@ -80,6 +81,17 @@ describe("buildInventory", () => {
   it("finds .git when cwd uses backslashes", () => {
     const fs = new MemFs(TREE);
     expect(findRepoRoot(fs, "pkg\\src")).toBe("");
+  });
+
+  it("keeps the same instruction chain for Windows and POSIX separators", () => {
+    const fs = new MemFs(TREE);
+    for (const cwd of ["pkg/src", "pkg\\src"]) {
+      const result = contextFromCwd(fs, cwd);
+      expect("ctx" in result).toBe(true);
+      if (!("ctx" in result)) throw new Error(result.error);
+      expect(result.ctx.inv.cwdRel).toBe("pkg/src");
+      expect(codexChain(fs, result.ctx.inv).files).toEqual(["AGENTS.md", "pkg/AGENTS.md"]);
+    }
   });
 
   it("honors config ignore prefixes", () => {

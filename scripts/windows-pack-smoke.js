@@ -25,9 +25,11 @@ try {
   assert.ok(atRoot.summary.includes("chain 1 file(s), " + Buffer.byteLength(guide) + " byte(s)"));
   assert.deepEqual(doctor(nested), atRoot);
   const childGuide = "# Nested guide\n";
+  const parentGuide = "# Intermediate guide\n";
+  writeFileSync(join(root, "tài liệu", "AGENTS.md"), parentGuide);
   writeFileSync(join(nested, "AGENTS.md"), childGuide);
   assert.ok(doctor(nested).summary.includes(
-    "chain 2 file(s), " + (Buffer.byteLength(guide) + Buffer.byteLength(childGuide)) + " byte(s)",
+    "chain 3 file(s), " + (Buffer.byteLength(guide) + Buffer.byteLength(parentGuide) + Buffer.byteLength(childGuide)) + " byte(s)",
   ));
   assert.deepEqual(doctor(root).summary, atRoot.summary);
   console.log("Real Git repository: root and nested doctor checks passed.");
