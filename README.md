@@ -21,19 +21,19 @@ npm install --global @daichunghy/agentsmd@alpha
 agentsmd doctor
 ```
 
-To verify from source instead:
+To try the published CLI without a global install:
 
 ```sh
 npm install --save-exact @daichunghy/agentsmd@alpha
 npx @daichunghy/agentsmd@alpha doctor
 ```
 
-To reproduce the latest GitHub release from source (needs a git repo):
+To reproduce the latest GitHub release from source (needs a git repo and Node.js 22.12+):
 
 ```sh
 git clone --branch v0.1.0-alpha.2 https://github.com/daichunghy/agentsmd.git
 cd agentsmd
-npm install
+npm ci
 npm run verify
 node dist/main.js doctor
 ```
@@ -203,3 +203,7 @@ On Windows, `npm pack` installs package bins via `.cmd` shims. A Unix shebang (`
 - **Supported:** `npx <bin>`, `npm exec -- <bin>`, and the generated `.cmd` shim after `npm install -g` from the tarball.
 - **Limitation:** running the raw bin path as a shell script (`./bin/foo`) requires a Unix-like shell; use `node path/to/bin` or the npm shim instead.
 - **Process test:** lint/sync from the packed tarball should be invoked via `npm exec` / `npx` so path separators and shims match Windows.
+
+For a focused Windows repository-discovery smoke test from a source checkout,
+run `npm run build` followed by `npm run test:windows-pack`. The CI workflow
+runs this test on `windows-latest` using a real temporary Git repository.

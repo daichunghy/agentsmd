@@ -20064,7 +20064,8 @@ function contextFromCwd(fs3, cwd, configPath) {
   if (root === void 0) {
     return { error: "not inside a git repository" };
   }
-  const cwdRel = cwd === root ? "" : cwd.slice(root.length).replace(/^\//, "");
+  const normalizedCwd = cwd.replace(/\\/g, "/");
+  const cwdRel = normalizedCwd === root ? "" : normalizedCwd.slice(root.length).replace(/^\//, "");
   const inv = buildInventory(fs3, root, cwdRel, configPath ?? "agentsmd.config.json");
   return { ctx: { fs: fs3, inv } };
 }
