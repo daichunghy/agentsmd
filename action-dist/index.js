@@ -20155,8 +20155,10 @@ var RealFs = class {
 
 // src/action/index.ts
 function formatAnnotation(f) {
-  const msg = `agentsmd ${f.ruleId}: ${f.message}`.replace(/\n/g, " ");
-  return `::${f.severity} file=${f.file},line=${f.line}::${msg}`;
+  const escapeData = (value) => value.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+  const file = escapeData(f.file).replace(/:/g, "%3A").replace(/,/g, "%2C");
+  const msg = escapeData(`agentsmd ${f.ruleId}: ${f.message} (fix: ${f.fixHint})`);
+  return `::${f.severity} file=${file},line=${f.line}::${msg}`;
 }
 function actionEvaluate(workspace, failOn, configPath) {
   let ctxOrErr;
