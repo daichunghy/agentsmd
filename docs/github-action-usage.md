@@ -47,6 +47,14 @@ jobs:
 
 Pin the tag or a commit SHA. There is no GitHub Marketplace listing.
 
+For a ready-to-copy PR-only workflow that retains the score even when the
+check fails, see [`docs/examples/pr-check.yml`](examples/pr-check.yml).
+The check covers nested `AGENTS.md` files, not only the root. A dead-path
+finding identifies the instruction file and line; newer Action revisions
+also include the same fix hint as the CLI. To test the improved annotations
+before a release, pin the commit containing that change instead of the
+existing alpha tag. The report upload must run even after a failed check.
+
 ### Custom config file
 
 Point `config` at any repository-relative JSON file when the default
