@@ -27,6 +27,9 @@ try {
   const childGuide = "# Nested guide\n";
   const parentGuide = "# Intermediate guide\n";
   writeFileSync(join(root, "tài liệu", "AGENTS.md"), parentGuide);
+  assert.ok(doctor(nested).summary.includes(
+    "chain 2 file(s), " + (Buffer.byteLength(guide) + Buffer.byteLength(parentGuide)) + " byte(s)",
+  ));
   writeFileSync(join(nested, "AGENTS.md"), childGuide);
   assert.ok(doctor(nested).summary.includes(
     "chain 3 file(s), " + (Buffer.byteLength(guide) + Buffer.byteLength(parentGuide) + Buffer.byteLength(childGuide)) + " byte(s)",
