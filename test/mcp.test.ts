@@ -15,6 +15,7 @@ describe("MCP Server JSON-RPC handler", () => {
     expect(response).not.toBeNull();
     expect(response.id).toBe(1);
     expect(response.result.protocolVersion).toBe("2024-11-05");
+    expect(response.result.capabilities).toEqual({ tools: {} });
     expect(response.result.serverInfo.name).toBe("@daichunghy/agentsmd");
   });
 

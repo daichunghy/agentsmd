@@ -105,7 +105,6 @@ export function handleRpc(
         protocolVersion: "2024-11-05",
         capabilities: {
           tools: {},
-          resources: {},
         },
         serverInfo: {
           name: "@daichunghy/agentsmd",
