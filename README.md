@@ -9,8 +9,9 @@
 `v0.1.0-alpha.2`; the published npm package is
 [`@daichunghy/agentsmd@0.1.0-alpha.4`](https://www.npmjs.com/package/%40daichunghy/agentsmd)
 — the `alpha` and `latest` dist-tags both resolve it, and the
-`v0.1.0-alpha.4` tag matches the published tarball. The repository has
-1 star and 1 fork; no external downstream usage is verified.
+`v0.1.0-alpha.4` tag matches the published tarball. No external downstream
+usage was verified at that date. GitHub Release, npm package, and Action
+versions are separate artifacts; use the versions specified for each below.
 
 [![demo](docs/examples/demo.svg)](docs/examples/demo.svg)
 
