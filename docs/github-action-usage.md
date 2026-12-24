@@ -39,7 +39,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: daichunghy/agentsmd@v0.1.0-alpha.4
+      - uses: daichunghy/agentsmd@v0.2.0
         with:
           fail-on: error
           badge-write: false
@@ -60,7 +60,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: daichunghy/agentsmd@v0.1.0-alpha.4
+      - uses: daichunghy/agentsmd@v0.2.0
         with:
           fail-on: error
           config: .github/agentsmd.strict.json
@@ -80,9 +80,10 @@ you intend this repo to self-score on a schedule.
 
 ## Badge (optional)
 
-With `badge-write: true` on the default branch, the Action force-pushes
-`score.json` to `gh-pages`. Point shields.io at that file as an endpoint
-badge. The Action needs `contents: write` for that job only.
+With `badge-write: true` on the default branch, the Action commits
+`score.json` to `gh-pages`, keeping whatever else is on that branch. Point
+shields.io at that file as an endpoint badge. The job needs
+`contents: write`.
 
 ## Local equivalent
 
@@ -91,6 +92,3 @@ npx @daichunghy/agentsmd doctor
 npx @daichunghy/agentsmd lint --json
 npx @daichunghy/agentsmd score --json
 ```
-
-`npx` resolves the published `0.1.0-alpha.4` package. From a clone,
-`npm run build` then `node dist/main.js` is the local equivalent.

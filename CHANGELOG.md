@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-25
+
+### Added
+- `explain [folder]`: what Claude Code, Codex, Gemini CLI, Copilot CLI and
+  Cursor read and skip there, and why. Also an MCP tool, `agentsmd_explain`
+- `sync --claude-stub` for Claude Code older than v2.1.277
+
+### Fixed (files could be lost)
+- `sync --adopt` on a `CLAUDE.md` symlinked to `AGENTS.md` overwrote
+  `AGENTS.md`
+- `sync` replaced a `.gemini/settings.json` that had comments or did not parse
+  with only `context.fileName`
+- `sync --copilot-copy` overwrote hand-written Copilot instructions
+- The Action's `badge-write` force-pushed an empty branch over `gh-pages` and
+  left the job checked out on it
+
+### Fixed (false reports)
+- `dead-path` no longer reports branches, packages, routes, placeholders or
+  generated folders, and finds paths relative to the file or anywhere in the
+  repository
+- `dead-command` reads only code, so "make sure" is not a make target, and it
+  knows every `package.json` and `Makefile` in the repository
+- A hand-written `@AGENTS.md` import or a symlink counts as wired
+- Nested `AGENTS.md` files are no longer "duplicates" of the root one
+
+### Changed
+- Claude Code reads `AGENTS.md` by itself since v2.1.277: `sync` no longer
+  creates a `CLAUDE.md` when there is none
+- `claude-unmanaged` is now `claude-ignores-agents`; the old name still works in
+  config. It also reports nested `AGENTS.md` files that are never read
+- The Codex budget is checked for every folder with instructions
+
 ## [0.1.0-alpha.3] - 2026-08-23
 
 ### Fixed
@@ -74,6 +106,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Deterministic JSON reports and score schema `1.0.0`
 - Eleven lint rules (dead paths/commands, sprawl, budgets, hygiene)
 
-[Unreleased]: https://github.com/daichunghy/agentsmd/commits/main
+[Unreleased]: https://github.com/daichunghy/agentsmd/compare/v0.2.0...main
+[0.2.0]: https://github.com/daichunghy/agentsmd/releases/tag/v0.2.0
 [0.1.0-alpha.2]: https://github.com/daichunghy/agentsmd/releases/tag/v0.1.0-alpha.2
 [0.1.0-alpha.1]: https://github.com/daichunghy/agentsmd/commits/main
