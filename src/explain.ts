@@ -142,7 +142,7 @@ function cursor(ctx: RuleContext, dir: string): ToolView {
       const always = /^alwaysApply:\s*true\b/m.test(frontmatter(ctx, file));
       view.reads.push(always ? { file } : { file, note: "only when the rule applies" });
     } else if (file.endsWith(".md")) {
-      view.skips.push({ file, note: "not .mdc, so the rule system ignores it" });
+      view.skips.push({ file, note: "not .mdc, so the Cursor editor ignores it" });
     }
   }
   return view;
