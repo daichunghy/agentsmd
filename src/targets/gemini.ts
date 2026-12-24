@@ -1,47 +1,64 @@
-import type { FileReader } from "../fs-types.js";
 import type { RepoInventory } from "../discovery.js";
+import type { FileReader } from "../fs-types.js";
+import { pullsIn } from "../imports.js";
+import { stripJsonComments } from "../jsonc.js";
 import { joinRel, type Finding, type Rule } from "../rules/types.js";
 
-export type GeminiState = "absent" | "wired" | "unwired";
+export const GEMINI_SETTINGS = ".gemini/settings.json";
 
-/**
- * Gemini CLI is detected when a GEMINI.md or .gemini/settings.json exists.
- * It is wired when settings context.fileName includes "AGENTS.md"
- * (string or array form).
- */
-export function geminiState(fs: FileReader, inv: RepoInventory): GeminiState {
-  const gemini = fs.exists(joinRel(inv.root, "GEMINI.md"));
-  const settings = fs.exists(joinRel(inv.root, ".gemini/settings.json"))
-    ? ".gemini/settings.json"
-    : inv.geminiSettings;
-  if (!gemini && settings === undefined) return "absent";
-  if (settings === undefined) return "unwired";
-  const text = fs.readUtf8(joinRel(inv.root, settings));
-  if (text === undefined) return "unwired";
+export interface GeminiSettings {
+  data: Record<string, unknown> | undefined;
+  /** Rewriting a file with comments would delete them. */
+  hasComments: boolean;
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Undefined when there is no settings file; `data` is undefined when unreadable. */
+export function geminiSettings(fs: FileReader, root: string): GeminiSettings | undefined {
+  const text = fs.readUtf8(joinRel(root, GEMINI_SETTINGS));
+  if (text === undefined) return undefined;
+  const stripped = stripJsonComments(text);
+  const hasComments = stripped !== text;
   try {
-    const parsed = JSON.parse(text) as {
-      context?: { fileName?: string | string[] };
-    };
-    const fileName = parsed.context?.fileName;
-    const names = typeof fileName === "string" ? [fileName] : fileName;
-    return names !== undefined && names.includes("AGENTS.md")
-      ? "wired"
-      : "unwired";
+    const data: unknown = JSON.parse(stripped);
+    return { data: isObject(data) ? data : undefined, hasComments };
   } catch {
-    return "unwired";
+    return { data: undefined, hasComments };
   }
 }
 
+/** File names Gemini CLI loads in this project (default: GEMINI.md). */
+export function geminiFileNames(fs: FileReader, root: string): string[] {
+  const context = geminiSettings(fs, root)?.data?.["context"];
+  const name = isObject(context) ? context["fileName"] : undefined;
+  if (typeof name === "string") return [name];
+  if (Array.isArray(name)) return name.filter((n): n is string => typeof n === "string");
+  return ["GEMINI.md"];
+}
+
+export type GeminiState = "absent" | "wired" | "unwired";
+
+export function geminiState(fs: FileReader, inv: RepoInventory): GeminiState {
+  const hasGemini = fs.exists(joinRel(inv.root, "GEMINI.md"));
+  if (!hasGemini && geminiSettings(fs, inv.root) === undefined) return "absent";
+  const names = geminiFileNames(fs, inv.root);
+  if (names.includes("AGENTS.md")) return "wired";
+  return hasGemini && pullsIn(fs, inv.root, "GEMINI.md", "AGENTS.md") ? "wired" : "unwired";
+}
+
 export function geminiFindings(fs: FileReader, inv: RepoInventory): Finding[] {
+  if (fs.readUtf8(joinRel(inv.root, "AGENTS.md")) === undefined) return [];
   if (geminiState(fs, inv) !== "unwired") return [];
   return [
     {
       ruleId: "gemini-unwired",
       severity: "warning",
-      file: ".gemini/settings.json",
+      file: GEMINI_SETTINGS,
       line: 1,
-      message:
-        "Gemini CLI detected but context.fileName does not include AGENTS.md",
+      message: "Gemini CLI detected but context.fileName does not include AGENTS.md",
       fixHint: "run `agentsmd sync` to add AGENTS.md to context.fileName",
     },
   ];

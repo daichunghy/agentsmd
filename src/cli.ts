@@ -1,6 +1,8 @@
 import { ConfigError } from "./config.js";
 import { canonicalJson } from "./canonical-json.js";
 import { findRepoRoot } from "./discovery.js";
+import { explain, renderExplain } from "./explain.js";
+import { resolveTargetDir } from "./target-dir.js";
 import { contextFromCwd, lint } from "./lint.js";
 import { RealFs, type WriteReader } from "./fs-types.js";
 import { runInit } from "./init.js";
@@ -21,6 +23,7 @@ Usage:
 Commands:
   init     Create a starter AGENTS.md (and optional config)
   doctor   Verify which AI tools load your AGENTS.md
+  explain  Show which files each agent reads and skips in a folder
   lint     Find instruction rot (dead paths, sprawl, budgets, …)
   sync     Wire Claude Code and Gemini CLI to AGENTS.md
   score    Score instruction health 0–100
@@ -30,17 +33,19 @@ Flags:
   --json            Canonical JSON output (init, doctor, lint, score)
   --adopt           Wrap existing CLAUDE.md without deleting content (sync)
   --copilot-copy    Also write a managed Copilot Chat copy (sync)
+  --claude-stub     Write CLAUDE.md even if none exists (sync; old Claude Code)
   --force           Overwrite files that init would otherwise skip
   --config          Write agentsmd.config.json (init)
   -h, --help        Show help
   -v, --version     Print version
 
 Examples:
-  npx agentsmd doctor
-  npx agentsmd init --config
-  npx agentsmd lint --json
-  npx agentsmd sync --adopt
-  npx agentsmd score --json
+  npx @daichunghy/agentsmd explain packages/api
+  npx @daichunghy/agentsmd doctor
+  npx @daichunghy/agentsmd init --config
+  npx @daichunghy/agentsmd lint --json
+  npx @daichunghy/agentsmd sync --adopt
+  npx @daichunghy/agentsmd score --json
 
 Exit codes:
   0  success / clean
@@ -90,22 +95,38 @@ Exit 0 when clean; 1 when findings meet fail-on (default: error);
 2 when not in a git repository or config is invalid.
 
 Example:
-  npx agentsmd doctor
+  npx @daichunghy/agentsmd doctor
 `;
 
 const SYNC_HELP = `\
-Usage: agentsmd sync [--adopt] [--copilot-copy]
+Usage: agentsmd sync [--adopt] [--claude-stub] [--copilot-copy]
 
-Write the minimal wiring artifacts. Never modifies AGENTS.md.
-Idempotent: a second run changes nothing.
+Write only the wiring that is missing. Claude Code v2.1.277+ reads AGENTS.md
+by itself, so nothing is written for it unless a CLAUDE.md hides AGENTS.md.
+Never writes AGENTS.md or through a symlink. A second run changes nothing.
 
 Options:
-  --adopt         Wrap an existing unmanaged CLAUDE.md
+  --adopt         Add the import to a hand-written CLAUDE.md, keeping its text
+  --claude-stub   Write CLAUDE.md even if none exists (older Claude Code)
   --copilot-copy  Write a managed .github/copilot-instructions.md
   -h, --help      Show this help
 
-Exit 0 on success (including the unmanaged CLAUDE.md hint);
-2 when not in a git repository or config is invalid. Sync never exits 1.
+Exit 0 on success, including when a file is left for you to change;
+2 when not in a git repository or config is invalid.
+`;
+
+const EXPLAIN_HELP = `\
+Usage: agentsmd explain [folder] [--json]
+
+For an agent started in that folder (default: the current one), list the
+repository files Claude Code, Codex, Gemini CLI, Copilot CLI and Cursor
+read, the ones they skip, and why. Assumes each tool's default settings.
+
+Options:
+  --json     Canonical JSON
+  -h, --help Show this help
+
+Exit 0; 2 when not in a git repository or the folder is outside it.
 `;
 
 const SCORE_HELP = `\
@@ -138,6 +159,9 @@ export async function runCli(argv: string[]): Promise<number> {
   }
   if (cmd === "lint") {
     return lintCommand(argv.slice(1));
+  }
+  if (cmd === "explain") {
+    return explainCommand(argv.slice(1));
   }
   if (cmd === "doctor") {
     return doctorCommand(argv.slice(1));
@@ -201,13 +225,16 @@ function takeArg(args: string[], name: string): string | undefined {
 interface CommandArgSpec {
   readonly flags: readonly string[];
   readonly valueFlags?: readonly string[];
+  /** How many positional arguments the command takes (default 0). */
+  readonly positionals?: number;
 }
 
 const COMMAND_ARGS: Record<string, CommandArgSpec> = {
   init: { flags: ["--json", "--config", "--force", "-h", "--help"] },
   lint: { flags: ["--json", "-h", "--help"] },
   doctor: { flags: ["--json", "-h", "--help"] },
-  sync: { flags: ["--adopt", "--copilot-copy", "-h", "--help"] },
+  sync: { flags: ["--adopt", "--claude-stub", "--copilot-copy", "-h", "--help"] },
+  explain: { flags: ["--json", "-h", "--help"], positionals: 1 },
   score: { flags: ["--json", "-h", "--help"], valueFlags: ["--report"] },
   mcp: { flags: ["-h", "--help"] },
 };
@@ -222,6 +249,7 @@ const COMMAND_ARGS: Record<string, CommandArgSpec> = {
 function validateArgs(command: string, args: string[]): string | undefined {
   const spec = COMMAND_ARGS[command];
   if (spec === undefined) return undefined;
+  let positionals = 0;
   for (let i = 0; i < args.length; i += 1) {
     const token = args[i]!;
     if (spec.valueFlags?.includes(token)) {
@@ -236,7 +264,10 @@ function validateArgs(command: string, args: string[]): string | undefined {
       if (token.startsWith("-")) {
         return `${command}: unknown flag ${token} (agentsmd runs in the current directory; cd into the target repository first)`;
       }
-      return `${command}: unexpected argument ${token}`;
+      positionals += 1;
+      if (positionals > (spec.positionals ?? 0)) {
+        return `${command}: unexpected argument ${token}`;
+      }
     }
   }
   return undefined;
@@ -289,6 +320,7 @@ function syncCommand(args: string[]): number {
   const invalid = validateArgs("sync", args);
   if (invalid !== undefined) return usageError(invalid);
   const adopt = args.includes("--adopt");
+  const claudeStub = args.includes("--claude-stub");
   const copilotCopy = args.includes("--copilot-copy");
   let ctxOrErr;
   try {
@@ -305,15 +337,50 @@ function syncCommand(args: string[]): number {
     return 2;
   }
   const { ctx } = ctxOrErr;
-  const result = runSync(ctx.fs as WriteReader, ctx.inv, { adopt, copilotCopy });
-  if (result.changed.length === 0 && result.adoptHint === undefined) {
+  const result = runSync(ctx.fs as WriteReader, ctx.inv, { adopt, claudeStub, copilotCopy });
+  const notes = [...(result.adoptHint === undefined ? [] : [result.adoptHint]), ...result.notes];
+  for (const rel of result.changed) process.stdout.write(`wrote ${rel}\n`);
+  for (const note of notes) process.stderr.write(note + "\n");
+  if (result.changed.length === 0 && notes.length === 0) {
     process.stdout.write("agentsmd: nothing to change\n");
-  } else {
-    for (const rel of result.changed) process.stdout.write(`wrote ${rel}\n`);
-    if (result.adoptHint !== undefined) {
-      process.stderr.write(result.adoptHint + "\n");
-    }
   }
+  return 0;
+}
+
+function explainCommand(args: string[]): number {
+  if (wantsHelp(args)) {
+    process.stdout.write(EXPLAIN_HELP);
+    return 0;
+  }
+  const invalid = validateArgs("explain", args);
+  if (invalid !== undefined) return usageError(invalid);
+  let ctxOrErr;
+  try {
+    ctxOrErr = contextFromCwd(new RealFs(), process.cwd());
+  } catch (e) {
+    if (e instanceof ConfigError) {
+      process.stderr.write(`config error: ${e.message}\n`);
+      return 2;
+    }
+    throw e;
+  }
+  if ("error" in ctxOrErr) {
+    process.stderr.write(ctxOrErr.error + "\n");
+    return 2;
+  }
+  const { ctx } = ctxOrErr;
+  const target = args.find((a) => !a.startsWith("-"));
+  const dir = resolveTargetDir(ctx, process.cwd(), target);
+  if (dir === undefined) {
+    process.stderr.write(`explain: ${target} is not a path inside this repository\n`);
+    return 2;
+  }
+  const tools = explain(ctx, dir);
+  process.stdout.write(
+    args.includes("--json")
+      ? canonicalJson({ directory: dir, tools }) + "\n"
+      : renderExplain(tools, dir),
+  );
   return 0;
 }
 

@@ -77,7 +77,7 @@ export function loadConfig(
           `rules.${id} must be "error", "warning", or "off"`,
         );
       }
-      cfg.rules[id] = sev;
+      cfg.rules[id === "claude-unmanaged" ? "claude-ignores-agents" : id] = sev;
     }
   }
   if (obj["ignore"] !== undefined) {

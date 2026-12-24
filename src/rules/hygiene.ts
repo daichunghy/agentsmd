@@ -78,7 +78,11 @@ export const absolutePathRule: Rule = {
       ctx,
       this.id,
       "warning",
-      (t) => ABS_PATH_RE.exec(t)?.[0] ?? LINK_ABS_RE.exec(t)?.[0],
+      (t) => {
+        const hit = ABS_PATH_RE.exec(t)?.[0] ?? LINK_ABS_RE.exec(t)?.[0];
+        // `/Users/<name>/…` is a placeholder, not somebody's machine.
+        return hit?.includes("<") === true ? undefined : hit;
+      },
       (hit) => `absolute path ${hit} breaks on other machines`,
       "use a repo-relative path like ./scripts/build.sh",
     );

@@ -19199,7 +19199,8 @@ var require_undici = __commonJS({
 var index_exports = {};
 __export(index_exports, {
   actionEvaluate: () => actionEvaluate,
-  formatAnnotation: () => formatAnnotation
+  formatAnnotation: () => formatAnnotation,
+  publishBadge: () => publishBadge
 });
 module.exports = __toCommonJS(index_exports);
 
@@ -19701,6 +19702,8 @@ function info(message) {
 // src/action/index.ts
 var import_node_child_process = require("node:child_process");
 var import_node_fs2 = require("node:fs");
+var import_node_os = require("node:os");
+var import_node_path2 = require("node:path");
 
 // src/canonical-json.ts
 var import_node_crypto = require("node:crypto");
@@ -19781,7 +19784,7 @@ function loadConfig(fs3, root, filename = "agentsmd.config.json") {
           `rules.${id} must be "error", "warning", or "off"`
         );
       }
-      cfg.rules[id] = sev;
+      cfg.rules[id === "claude-unmanaged" ? "claude-ignores-agents" : id] = sev;
     }
   }
   if (obj["ignore"] !== void 0) {
@@ -19809,6 +19812,7 @@ function findRepoRoot(fs3, cwd) {
 }
 var SKIP_DIRS = /* @__PURE__ */ new Set([".git", "node_modules", "dist", ".agentsmd-tmp"]);
 var SKIP_ROOT_DIRS = /* @__PURE__ */ new Set(["fixtures", "coverage", "action-dist"]);
+var VENDORED = /(^|\/)\.?(agents|claude|codex|cursor|github|opencode)\/skills?\//;
 function buildInventory(fs3, root, cwdRel, configFile = "agentsmd.config.json") {
   const agentsFiles = [];
   const overrideFiles = [];
@@ -19818,6 +19822,7 @@ function buildInventory(fs3, root, cwdRel, configFile = "agentsmd.config.json") 
   const allFiles = [];
   walk(fs3, root, "", allFiles, config.ignore);
   for (const rel of allFiles) {
+    if (VENDORED.test(rel)) continue;
     const base = rel.split("/").pop() ?? rel;
     const dir = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
     if (base === "AGENTS.md") {
@@ -19850,12 +19855,14 @@ function buildInventory(fs3, root, cwdRel, configFile = "agentsmd.config.json") 
     overrideFiles,
     claude: at("CLAUDE.md"),
     claudeDot: at(".claude/CLAUDE.md"),
+    claudeLocal: at("CLAUDE.local.md"),
     gemini: at("GEMINI.md"),
     geminiSettings: at(".gemini/settings.json"),
     copilotInstructions: at(".github/copilot-instructions.md"),
     copilotPathInstructions,
     cursorRules,
     instructionFiles,
+    files: allFiles.sort(),
     config
   };
 }
@@ -19874,6 +19881,7 @@ function walk(fs3, root, dir, out, ignore) {
     if (fs3.listDir(join2(root, rel)) !== void 0) {
       if (SKIP_DIRS.has(name)) continue;
       if (dir === "" && SKIP_ROOT_DIRS.has(name)) continue;
+      if (fs3.isLink(join2(root, rel))) continue;
       walk(fs3, root, rel, out, ignore);
     } else {
       out.push(rel);
@@ -19882,6 +19890,38 @@ function walk(fs3, root, dir, out, ignore) {
 }
 function join2(root, rel) {
   return root === "" ? rel : `${root}/${rel}`;
+}
+
+// src/paths.ts
+function dirOf(rel) {
+  const i = rel.lastIndexOf("/");
+  return i === -1 ? "" : rel.slice(0, i);
+}
+function baseOf(rel) {
+  return rel.slice(rel.lastIndexOf("/") + 1);
+}
+function resolveRel(dir, target) {
+  const out = dir === "" ? [] : dir.split("/");
+  for (const part of target.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (out.length === 0) return void 0;
+      out.pop();
+    } else {
+      out.push(part);
+    }
+  }
+  return out.join("/");
+}
+function dirsDownTo(dir) {
+  const dirs = [""];
+  if (dir === "") return dirs;
+  const parts = dir.split("/");
+  for (let i = 1; i <= parts.length; i++) dirs.push(parts.slice(0, i).join("/"));
+  return dirs;
+}
+function inDir(dir, name) {
+  return dir === "" ? name : `${dir}/${name}`;
 }
 
 // src/rules/types.ts
@@ -19916,20 +19956,30 @@ var codexBudgetRule = {
   id: "codex-budget-overflow",
   defaultSeverity: "error",
   run(ctx) {
-    const chain = codexChain(ctx.fs, ctx.inv);
     const budget = ctx.inv.config.budgets.codexChainBytes;
-    if (chain.totalBytes <= budget) return [];
-    const file = chain.files[chain.files.length - 1] ?? "AGENTS.md";
-    return [
-      {
+    const starts = /* @__PURE__ */ new Set([
+      ctx.inv.cwdRel,
+      ...ctx.inv.agentsFiles.map((a) => dirOf(a.rel)),
+      ...ctx.inv.overrideFiles.map((f) => dirOf(f))
+    ]);
+    const findings = [];
+    const reported = [];
+    for (const start of [...starts].sort()) {
+      if (dirsDownTo(start).some((d) => reported.includes(d))) continue;
+      const chain = codexChain(ctx.fs, { ...ctx.inv, cwdRel: start });
+      if (chain.totalBytes <= budget) continue;
+      reported.push(start);
+      findings.push({
         ruleId: this.id,
-        severity: this.defaultSeverity,
-        file,
+        // Codex is normally started at the root; a subfolder start is rarer.
+        severity: start === ctx.inv.cwdRel || start === "" ? this.defaultSeverity : "warning",
+        file: chain.files[chain.files.length - 1] ?? "AGENTS.md",
         line: 1,
         message: `codex instruction chain is ${chain.totalBytes} bytes, over the ${budget}-byte budget; codex silently truncates the tail`,
         fixHint: "split instructions into nested AGENTS.md files or shrink the root file"
-      }
-    ];
+      });
+    }
+    return findings;
   }
 };
 
@@ -20006,28 +20056,48 @@ var claudeLengthRule = {
   }
 };
 
+// src/rules/commands.ts
+function codeCommands(text) {
+  const out = [];
+  for (const line of parseMarkdown(text).lines) {
+    if (line.kind === "comment") continue;
+    const chunks = line.kind === "fence" ? [line.text] : [...line.text.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+    for (const chunk of chunks) {
+      for (const part of chunk.replace(/(^|\s)#.*$/, "").split(/&&|\|\||;|\|/)) {
+        const words = part.trim().split(/\s+/).filter((w) => w !== "");
+        if (words[0] === "$") words.shift();
+        while (/^[A-Z_][A-Z0-9_]*=/.test(words[0] ?? "")) words.shift();
+        if (words.length > 1) out.push({ line: line.n, words });
+      }
+    }
+  }
+  return out;
+}
+
 // src/rules/dead-command.ts
-var NPM_RUN = /npm run ([\w:-]+)/g;
-var NPM_BARE = /npm (test|start)\b/g;
-var MAKE = /\bmake ([\w-]+)/g;
+var RUNNERS = /* @__PURE__ */ new Set(["npm", "pnpm", "yarn", "bun"]);
+var NAME = /^[\w][\w:.-]*[\w]$|^\w$/;
 function definedCommands(ctx) {
-  const npm = /* @__PURE__ */ new Set();
-  const make = /* @__PURE__ */ new Set();
-  const pkgText = ctx.fs.readUtf8(joinRel(ctx.inv.root, "package.json"));
-  if (pkgText !== void 0) {
-    try {
-      const pkg = JSON.parse(pkgText);
-      for (const k of Object.keys(pkg.scripts ?? {})) npm.add(k);
-    } catch {
+  const out = { scripts: /* @__PURE__ */ new Set(), targets: /* @__PURE__ */ new Set(), anyTarget: false };
+  for (const file of ctx.inv.files) {
+    const base = baseOf(file);
+    if (base === "package.json") {
+      try {
+        const pkg = JSON.parse(ctx.fs.readUtf8(joinRel(ctx.inv.root, file)) ?? "");
+        for (const k of Object.keys(pkg.scripts ?? {})) out.scripts.add(k);
+      } catch {
+      }
+    } else if (/^(GNUmakefile|[Mm]akefile)$|\.mk$/.test(base)) {
+      const text = ctx.fs.readUtf8(joinRel(ctx.inv.root, file)) ?? "";
+      for (const m of text.matchAll(/^([^\s#:=\t][^#:=\n]*):(?!=)/gm)) {
+        for (const target of m[1].trim().split(/\s+/)) {
+          if (target.includes("%") || target.includes("$")) out.anyTarget = true;
+          else out.targets.add(target);
+        }
+      }
     }
   }
-  const mkText = ctx.fs.readUtf8(joinRel(ctx.inv.root, "Makefile"));
-  if (mkText !== void 0) {
-    for (const m of mkText.matchAll(/^([\w-]+):/gm)) {
-      if (m[1] !== void 0) make.add(m[1]);
-    }
-  }
-  return { npm, make };
+  return out;
 }
 var deadCommandRule = {
   id: "dead-command",
@@ -20038,45 +20108,41 @@ var deadCommandRule = {
     for (const file of ctx.inv.instructionFiles) {
       const text = ctx.fs.readUtf8(joinRel(ctx.inv.root, file));
       if (text === void 0) continue;
-      for (const line of parseMarkdown(text).lines) {
-        if (line.kind === "comment") continue;
-        for (const m of line.text.matchAll(NPM_RUN)) {
-          const name = m[1];
-          if (!defined.npm.has(name)) {
-            findings.push({
-              ruleId: this.id,
-              severity: this.defaultSeverity,
-              file,
-              line: line.n,
-              message: `\`npm run ${name}\` referenced but not defined in package.json`,
-              fixHint: `add a "${name}" script or update the instruction`
-            });
+      for (const { line, words } of codeCommands(text)) {
+        const [bin, verb, script] = words;
+        const report = (message, fixHint) => {
+          findings.push({
+            ruleId: "dead-command",
+            severity: "error",
+            file,
+            line,
+            message,
+            fixHint
+          });
+        };
+        if (RUNNERS.has(bin) && verb === "run") {
+          if (script !== void 0 && NAME.test(script) && !defined.scripts.has(script)) {
+            report(
+              `\`${bin} run ${script}\` referenced but not defined in any package.json`,
+              `add a "${script}" script or update the instruction`
+            );
           }
-        }
-        for (const m of line.text.matchAll(NPM_BARE)) {
-          const name = m[1];
-          if (!defined.npm.has(name)) {
-            findings.push({
-              ruleId: this.id,
-              severity: this.defaultSeverity,
-              file,
-              line: line.n,
-              message: `\`npm ${name}\` referenced but no "${name}" script is defined`,
-              fixHint: `define "${name}" in package.json or use \`npm run <script>\``
-            });
+        } else if (bin === "npm" && (verb === "test" || verb === "start")) {
+          if (!defined.scripts.has(verb)) {
+            report(
+              `\`npm ${verb}\` referenced but no "${verb}" script is defined`,
+              `define "${verb}" in package.json or use \`npm run <script>\``
+            );
           }
-        }
-        for (const m of line.text.matchAll(MAKE)) {
-          const name = m[1];
-          if (!defined.make.has(name)) {
-            findings.push({
-              ruleId: this.id,
-              severity: this.defaultSeverity,
-              file,
-              line: line.n,
-              message: `\`make ${name}\` referenced but no such target exists`,
-              fixHint: `add a ${name}: target to the Makefile or update the instruction`
-            });
+        } else if (bin === "make" && !defined.anyTarget) {
+          const args = words.slice(1);
+          if (args.some((a) => /^(-C|-f|--directory|--file)/.test(a))) continue;
+          const target = args.find((a) => !a.startsWith("-") && !a.includes("="));
+          if (target !== void 0 && NAME.test(target) && !defined.targets.has(target)) {
+            report(
+              `\`make ${target}\` referenced but no such target exists`,
+              `add a ${target}: target to the Makefile or update the instruction`
+            );
           }
         }
       }
@@ -20087,40 +20153,117 @@ var deadCommandRule = {
 
 // src/rules/dead-path.ts
 var TOKEN = /`([^`]+)`/g;
-var CANDIDATE = /^\.?\/?[\w][\w\-./]*$/;
-var KNOWN_EXT = /\.(md|json|ya?ml|toml|ts|tsx|js|jsx|mjs|cjs|py|rs|go|java|rb|sh|sql|txt|lock|cfg|ini|env|html|css|scss)$/i;
-function looksLikePath(token) {
-  if (!CANDIDATE.test(token)) return false;
-  if (token.includes("://") || token.includes("*")) return false;
-  if (token.includes("/")) return true;
-  if (token.startsWith(".")) return true;
-  return KNOWN_EXT.test(token);
+var CANDIDATE = /^(?:\.{1,2}\/)*\.?\w[\w\-./]*$/;
+var LINE_SUFFIX = /(?::\d+)+$|#L\d+.*$/;
+var KNOWN_EXT = /[\w-]\.(md|mdx|mdc|json|ya?ml|toml|ts|tsx|js|jsx|mjs|cjs|py|rs|go|java|kt|rb|php|swift|c|h|cpp|sh|sql|txt|lock|cfg|ini|html|css|scss)$/i;
+var INSTRUCTION_NAMES = /* @__PURE__ */ new Set([
+  "AGENTS.md",
+  "AGENTS.override.md",
+  "CLAUDE.md",
+  "CLAUDE.local.md",
+  "GEMINI.md",
+  "SKILL.md"
+]);
+var NOT_A_PATH = /(^|\/)(next|node|vue|nuxt|three|d3|express|react)\.js$|^actions\/(checkout|cache|github-script|setup-|upload-artifact|download-artifact)/i;
+var MODULE_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".py", ".rs", ".go"];
+var SOURCE_DIRS = /* @__PURE__ */ new Set([
+  "src",
+  "lib",
+  "app",
+  "apps",
+  "packages",
+  "crates",
+  "test",
+  "tests",
+  "docs",
+  "scripts"
+]);
+var DOMAIN = /^[\w-]+(\.[\w-]+)*\.(com|io|org|dev|ai|net|app|co)$/i;
+var GENERATED = /* @__PURE__ */ new Set([
+  "node_modules",
+  "dist",
+  "build",
+  "out",
+  "target",
+  "coverage",
+  ".next",
+  ".venv",
+  "venv",
+  "__pycache__"
+]);
+var PLACEHOLDER = /^path\/to\/|(^|\/)((my|your|some|example)[-_.]|(foo|bar|baz|kebab-case|camelCase|PascalCase|snake_case)([-_.\/]|$))|\.\.\.|YYYY|XXX|NNN/;
+function readGitignore(ctx) {
+  const out = { names: [], extensions: [] };
+  const text = ctx.fs.readUtf8(joinRel(ctx.inv.root, ".gitignore")) ?? "";
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim().replace(/^(\*\*\/|\/)/, "").replace(/\/(\*\*)?$/, "");
+    if (line === "" || line.startsWith("#") || line.startsWith("!")) continue;
+    if (/^\*\.[\w.]+$/.test(line)) out.extensions.push(line.slice(1));
+    else if (!/[*?[]/.test(line)) out.names.push(line);
+  }
+  return out;
+}
+function isIgnored(rel, ignore) {
+  if (rel.split("/").some((s) => GENERATED.has(s))) return true;
+  if (baseOf(rel).startsWith(".env")) return true;
+  if (ignore.extensions.some((e) => rel.endsWith(e))) return true;
+  return ignore.names.some((n) => `/${rel}/`.includes(`/${n}/`));
+}
+function indexByName(files) {
+  const index = /* @__PURE__ */ new Map();
+  const seen = /* @__PURE__ */ new Set();
+  for (const file of files) {
+    for (let path = file; path !== "" && !seen.has(path); path = dirOf(path)) {
+      seen.add(path);
+      const name = baseOf(path);
+      const list = index.get(name);
+      if (list === void 0) index.set(name, [path]);
+      else list.push(path);
+    }
+  }
+  return index;
 }
 var deadPathRule = {
   id: "dead-path",
   defaultSeverity: "error",
   run(ctx) {
     const findings = [];
+    const ignore = readGitignore(ctx);
+    const index = indexByName(ctx.inv.files);
+    const exists2 = (rel) => rel !== void 0 && ctx.fs.exists(joinRel(ctx.inv.root, rel));
+    const existsSomewhere = (rel) => (index.get(baseOf(rel)) ?? []).some((p) => p === rel || p.endsWith(`/${rel}`));
     for (const file of ctx.inv.instructionFiles) {
       const text = ctx.fs.readUtf8(joinRel(ctx.inv.root, file));
       if (text === void 0) continue;
+      const here = dirOf(file);
       for (const line of parseMarkdown(text).lines) {
-        if (line.kind === "comment") continue;
-        TOKEN.lastIndex = 0;
+        if (line.kind === "comment" || line.kind === "fence") continue;
         for (const m of line.text.matchAll(TOKEN)) {
-          const token = m[1];
-          if (token === void 0 || !looksLikePath(token)) continue;
+          const token = m[1].replace(LINE_SUFFIX, "");
+          if (!CANDIDATE.test(token)) continue;
           const rel = token.replace(/\/+$/, "");
-          if (!ctx.fs.exists(joinRel(ctx.inv.root, rel))) {
-            findings.push({
-              ruleId: this.id,
-              severity: this.defaultSeverity,
-              file,
-              line: line.n,
-              message: `path \`${rel}\` referenced in instructions does not exist`,
-              fixHint: `remove or update the reference, or create ${rel}`
-            });
-          }
+          const plain = rel.replace(/^(\.{1,2}\/)+/, "");
+          const first = plain.split("/")[0];
+          const nested = plain.includes("/");
+          if (nested && DOMAIN.test(first)) continue;
+          if (!rel.includes("/") && (rel.startsWith(".") || INSTRUCTION_NAMES.has(rel))) continue;
+          if (rel.startsWith("../") && resolveRel(here, rel) === void 0) continue;
+          const evidence = KNOWN_EXT.test(baseOf(plain)) || rel !== plain || nested && (SOURCE_DIRS.has(first) || exists2(resolveRel(here, first)) || exists2(first));
+          if (!evidence || PLACEHOLDER.test(plain) || NOT_A_PATH.test(plain)) continue;
+          if (isIgnored(plain, ignore)) continue;
+          if (exists2(resolveRel(here, rel)) || exists2(resolveRel("", rel))) continue;
+          if (!rel.startsWith("../") && existsSomewhere(plain)) continue;
+          if (nested && MODULE_EXTENSIONS.some((e) => existsSomewhere(plain + e))) continue;
+          if (/\bif (it )?(exists|present)\b/i.test(line.text)) continue;
+          const weak = !rel.includes("/") || /generated|gitignored/i.test(line.text);
+          findings.push({
+            ruleId: this.id,
+            severity: weak ? "warning" : this.defaultSeverity,
+            file,
+            line: line.n,
+            message: `path \`${rel}\` referenced in instructions does not exist`,
+            fixHint: `remove or update the reference, or create ${rel}`
+          });
         }
       }
     }
@@ -20132,16 +20275,58 @@ var deadPathRule = {
 function runRules(ctx, rules) {
   const findings = [];
   for (const rule of rules) {
-    const sev = ctx.inv.config.rules[rule.id] ?? rule.defaultSeverity;
-    if (sev === "off") continue;
+    const configured = ctx.inv.config.rules[rule.id];
+    if (configured === "off") continue;
     for (const f of rule.run(ctx)) {
-      findings.push({ ...f, severity: sev });
+      findings.push({ ...f, severity: configured ?? f.severity });
     }
   }
   findings.sort(
     (a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line || (a.ruleId < b.ruleId ? -1 : 1)
   );
   return findings;
+}
+
+// src/imports.ts
+var IMPORT = /(?:^|[\s(])@([^\s`<>()]+)/g;
+var MAX_DEPTH = 4;
+function importsOf(fs3, root, rel) {
+  const text = fs3.readUtf8(joinRel(root, rel));
+  if (text === void 0) return [];
+  const out = [];
+  for (const line of parseMarkdown(text).lines) {
+    if (line.kind === "fence" || line.kind === "comment") continue;
+    for (const m of line.text.replace(/`[^`]*`/g, " ").matchAll(IMPORT)) {
+      const raw = m[1].replace(/[.,;:!?]+$/, "");
+      if (raw.startsWith("/") || raw.startsWith("~")) continue;
+      const target = resolveRel(dirOf(rel), raw);
+      if (target === void 0 || target === "" || out.includes(target)) continue;
+      if (fs3.readUtf8(joinRel(root, target)) !== void 0) out.push(target);
+    }
+  }
+  return out;
+}
+function importClosure(fs3, root, rel) {
+  const seen = [];
+  const visit = (file, depth) => {
+    if (depth >= MAX_DEPTH) return;
+    for (const next of importsOf(fs3, root, file)) {
+      if (next === rel || seen.includes(next)) continue;
+      seen.push(next);
+      visit(next, depth + 1);
+    }
+  };
+  visit(rel, 0);
+  return seen;
+}
+function isSameFile(fs3, root, a, b) {
+  if (a === b) return true;
+  const ra = fs3.realPath(joinRel(root, a));
+  return ra !== void 0 && ra === fs3.realPath(joinRel(root, b));
+}
+function pullsIn(fs3, root, from, target) {
+  if (fs3.readUtf8(joinRel(root, target)) === void 0) return false;
+  return [from, ...importClosure(fs3, root, from)].some((f) => isSameFile(fs3, root, f, target));
 }
 
 // src/targets/copilot.ts
@@ -20163,57 +20348,94 @@ function copilotCopyState(fs3, inv) {
 // src/targets/claude.ts
 var IMPORT_BEGIN = "<!-- agentsmd:begin:import -->";
 var IMPORT_END = "<!-- agentsmd:end:import -->";
-function claudeState(fs3, inv) {
-  const claude = fs3.exists(joinRel(inv.root, "CLAUDE.md")) ? "CLAUDE.md" : fs3.exists(joinRel(inv.root, ".claude/CLAUDE.md")) ? ".claude/CLAUDE.md" : void 0;
-  if (claude === void 0) return "absent";
-  const text = fs3.readUtf8(joinRel(inv.root, claude));
-  if (text === void 0) return "absent";
-  const begin = text.indexOf(IMPORT_BEGIN);
-  const end = text.indexOf(IMPORT_END);
-  if (begin === -1 || end === -1 || end < begin) return "unmanaged";
-  const block = text.slice(begin + IMPORT_BEGIN.length, end);
-  if (!block.split(/\r?\n/).some((l) => l.trim() === "@AGENTS.md")) {
-    return "managed-broken";
+var CLAUDE_NAMES = ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
+function claudeFilesIn(fs3, root, dir) {
+  return CLAUDE_NAMES.map((n) => inDir(dir, n)).filter(
+    (rel) => fs3.readUtf8(joinRel(root, rel)) !== void 0
+  );
+}
+function brokenStub(fs3, inv) {
+  for (const rel of claudeFilesIn(fs3, inv.root, "")) {
+    const text = fs3.readUtf8(joinRel(inv.root, rel)) ?? "";
+    const begin = text.indexOf(IMPORT_BEGIN);
+    const end = text.indexOf(IMPORT_END);
+    if (begin === -1 || end === -1 || end < begin) continue;
+    const block = text.slice(begin + IMPORT_BEGIN.length, end);
+    if (!block.split(/\r?\n/).some((l) => l.trim() === "@AGENTS.md")) return rel;
   }
-  return "managed-intact";
+  return void 0;
+}
+function claudeState(fs3, inv) {
+  if (brokenStub(fs3, inv) !== void 0) return "broken";
+  if (fs3.readUtf8(joinRel(inv.root, "AGENTS.md")) === void 0) return "no-agents";
+  const files = claudeFilesIn(fs3, inv.root, "");
+  if (files.length === 0) return "native";
+  return files.some((f) => pullsIn(fs3, inv.root, f, "AGENTS.md")) ? "wired" : "ignored";
+}
+function nestedAgentsDirs(inv) {
+  return inv.agentsFiles.map((a) => baseOf(a.rel) === "AGENTS.md" ? dirOf(a.rel) : "").filter((d) => d !== "" && baseOf(d) !== ".claude");
+}
+function warn(file, message, fixHint) {
+  return { ruleId: "claude-ignores-agents", severity: "warning", file, line: 1, message, fixHint };
 }
 function claudeFindings(fs3, inv) {
-  const claude = inv.claude ?? inv.claudeDot;
-  if (claude === void 0) return [];
+  const out = [];
+  const rootFiles = claudeFilesIn(fs3, inv.root, "");
   const state = claudeState(fs3, inv);
-  if (state === "managed-broken") {
-    return [
-      {
-        ruleId: "stub-broken",
-        severity: "error",
-        file: claude,
-        line: 1,
-        message: "managed CLAUDE.md stub is missing or edited the @AGENTS.md import",
-        fixHint: "run `agentsmd sync` to restore the import block"
-      }
-    ];
+  if (state === "broken") {
+    out.push({
+      ruleId: "stub-broken",
+      severity: "error",
+      file: brokenStub(fs3, inv),
+      line: 1,
+      message: "managed CLAUDE.md stub is missing or edited the @AGENTS.md import",
+      fixHint: "run `agentsmd sync` to restore the import block"
+    });
   }
-  if (state === "unmanaged") {
-    return [
-      {
-        ruleId: "claude-unmanaged",
-        severity: "warning",
-        file: claude,
-        line: 1,
-        message: "CLAUDE.md is not agentsmd-managed; Claude Code will not read AGENTS.md by itself",
-        fixHint: "run `agentsmd sync --adopt` to wrap it as a managed stub"
-      }
-    ];
+  if (state === "ignored") {
+    const file = rootFiles[0];
+    out.push(
+      warn(
+        file,
+        `Claude Code reads ${file} and never reads AGENTS.md, because nothing imports it`,
+        file === "CLAUDE.local.md" ? "run `agentsmd sync` to add a CLAUDE.md that imports AGENTS.md" : "add an `@AGENTS.md` line to it, or run `agentsmd sync --adopt`"
+      )
+    );
   }
-  return [];
+  const unread = [];
+  for (const dir of nestedAgentsDirs(inv)) {
+    const agents = inDir(dir, "AGENTS.md");
+    const own = claudeFilesIn(fs3, inv.root, dir);
+    if (own.length === 0) {
+      if (rootFiles.length > 0) unread.push(agents);
+    } else if (!own.some((f) => pullsIn(fs3, inv.root, f, agents))) {
+      out.push(
+        warn(
+          own[0],
+          `Claude Code reads this file and never reads ${agents}, because nothing imports it`,
+          "add an `@AGENTS.md` line to it"
+        )
+      );
+    }
+  }
+  if (unread.length > 0) {
+    const shown = unread.slice(0, 3).join(", ");
+    const more = unread.length > 3 ? ` and ${unread.length - 3} more` : "";
+    out.push(
+      warn(
+        rootFiles[0],
+        `Claude Code never reads ${unread.length} nested AGENTS.md file(s) because ${rootFiles[0]} exists: ${shown}${more}`,
+        "run `agentsmd sync` to add a one-line CLAUDE.md next to each"
+      )
+    );
+  }
+  return out;
 }
 var stubRule = {
   id: "stub-broken",
   defaultSeverity: "error",
   run(ctx) {
-    const out = claudeFindings(ctx.fs, ctx.inv).filter(
-      (f) => f.ruleId === "stub-broken"
-    );
+    const out = claudeFindings(ctx.fs, ctx.inv).filter((f) => f.ruleId === "stub-broken");
     if (copilotCopyState(ctx.fs, ctx.inv) === "managed-broken") {
       out.push({
         ruleId: this.id,
@@ -20227,40 +20449,61 @@ var stubRule = {
     return out;
   }
 };
-var claudeUnmanagedRule = {
-  id: "claude-unmanaged",
+var claudeIgnoresAgentsRule = {
+  id: "claude-ignores-agents",
   defaultSeverity: "warning",
   run(ctx) {
-    return claudeFindings(ctx.fs, ctx.inv).filter(
-      (f) => f.ruleId === "claude-unmanaged"
-    );
+    return claudeFindings(ctx.fs, ctx.inv).filter((f) => f.ruleId === "claude-ignores-agents");
   }
 };
 
+// src/jsonc.ts
+function stripJsonComments(text) {
+  return text.replace(
+    /("(?:\\.|[^"\\])*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+    (_match, str) => str ?? ""
+  );
+}
+
 // src/targets/gemini.ts
-function geminiState(fs3, inv) {
-  const gemini = fs3.exists(joinRel(inv.root, "GEMINI.md"));
-  const settings = fs3.exists(joinRel(inv.root, ".gemini/settings.json")) ? ".gemini/settings.json" : inv.geminiSettings;
-  if (!gemini && settings === void 0) return "absent";
-  if (settings === void 0) return "unwired";
-  const text = fs3.readUtf8(joinRel(inv.root, settings));
-  if (text === void 0) return "unwired";
+var GEMINI_SETTINGS = ".gemini/settings.json";
+function isObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function geminiSettings(fs3, root) {
+  const text = fs3.readUtf8(joinRel(root, GEMINI_SETTINGS));
+  if (text === void 0) return void 0;
+  const stripped = stripJsonComments(text);
+  const hasComments = stripped !== text;
   try {
-    const parsed = JSON.parse(text);
-    const fileName = parsed.context?.fileName;
-    const names = typeof fileName === "string" ? [fileName] : fileName;
-    return names !== void 0 && names.includes("AGENTS.md") ? "wired" : "unwired";
+    const data = JSON.parse(stripped);
+    return { data: isObject(data) ? data : void 0, hasComments };
   } catch {
-    return "unwired";
+    return { data: void 0, hasComments };
   }
 }
+function geminiFileNames(fs3, root) {
+  const context = geminiSettings(fs3, root)?.data?.["context"];
+  const name = isObject(context) ? context["fileName"] : void 0;
+  if (typeof name === "string") return [name];
+  if (Array.isArray(name)) return name.filter((n) => typeof n === "string");
+  return ["GEMINI.md"];
+}
+function geminiState(fs3, inv) {
+  const hasGemini = fs3.exists(joinRel(inv.root, "GEMINI.md"));
+  if (!hasGemini && geminiSettings(fs3, inv.root) === void 0) return "absent";
+  const names = geminiFileNames(fs3, inv.root);
+  if (names.includes("AGENTS.md")) return "wired";
+  return hasGemini && pullsIn(fs3, inv.root, "GEMINI.md", "AGENTS.md") ? "wired" : "unwired";
+}
 function geminiFindings(fs3, inv) {
+  if (fs3.readUtf8(joinRel(inv.root, "AGENTS.md")) === void 0) return [];
   if (geminiState(fs3, inv) !== "unwired") return [];
   return [
     {
       ruleId: "gemini-unwired",
       severity: "warning",
-      file: ".gemini/settings.json",
+      file: GEMINI_SETTINGS,
       line: 1,
       message: "Gemini CLI detected but context.fileName does not include AGENTS.md",
       fixHint: "run `agentsmd sync` to add AGENTS.md to context.fileName"
@@ -20278,7 +20521,7 @@ var geminiUnwiredRule = {
 // src/rules/sprawl.ts
 var THRESHOLD = 0.7;
 var CONTAINMENT_THRESHOLD = 0.8;
-var MIN_TOKENS = 20;
+var MIN_LINES = 3;
 function normalizeTokens(text) {
   const cleaned = text.toLowerCase().replace(/<!--.*?-->/gs, "").replace(/[`*_#\[\]()>-]/g, " ").replace(/\s+/g, " ").trim();
   return new Set(cleaned === "" ? [] : cleaned.split(" "));
@@ -20289,11 +20532,14 @@ function jaccard(a, b) {
   for (const t of a) if (b.has(t)) inter++;
   return inter / (a.size + b.size - inter);
 }
+function substantialLines(text) {
+  return text.split(/\r?\n/).map((l) => [...normalizeTokens(l)].join(" ")).filter((l) => l.length >= 20);
+}
 function containment(source, other) {
-  if (other.size === 0) return 0;
-  let inter = 0;
-  for (const t of other) if (source.has(t)) inter++;
-  return inter / other.size;
+  const lines = substantialLines(other);
+  if (lines.length < MIN_LINES) return 0;
+  const have = new Set(substantialLines(source));
+  return lines.filter((l) => have.has(l)).length / lines.length;
 }
 var sprawlRule = {
   id: "sprawl-duplicate",
@@ -20305,19 +20551,16 @@ var sprawlRule = {
     if (source === void 0) return [];
     const sourceTokens = normalizeTokens(source);
     const findings = [];
-    const claude = ctx.inv.claude ?? ctx.inv.claudeDot;
-    const claudeManaged = claude !== void 0 && (claudeState(ctx.fs, ctx.inv) === "managed-intact" || claudeState(ctx.fs, ctx.inv) === "managed-broken");
     for (const file of ctx.inv.instructionFiles) {
-      if (file === "AGENTS.md") continue;
-      if (claudeManaged && file === claude) continue;
+      if (baseOf(file) === "AGENTS.md") continue;
+      if (isSameFile(ctx.fs, ctx.inv.root, file, "AGENTS.md")) continue;
       const text = ctx.fs.readUtf8(joinRel(ctx.inv.root, file));
       if (text === void 0) continue;
       const first = (text.split(/\r?\n/)[0] ?? "").trim();
-      if (/^<!-- agentsmd:managed/.test(first)) continue;
-      if (claudeManaged && file === (ctx.inv.claudeDot ?? "CLAUDE.md")) continue;
+      if (/^<!-- agentsmd:managed/.test(first) || first === IMPORT_BEGIN) continue;
       const otherTokens = normalizeTokens(text);
       const sim = jaccard(sourceTokens, otherTokens);
-      const contained = otherTokens.size >= MIN_TOKENS ? containment(sourceTokens, otherTokens) : 0;
+      const contained = containment(source, text);
       if (sim >= THRESHOLD || contained >= CONTAINMENT_THRESHOLD) {
         const overlap = Math.max(sim, contained);
         findings.push({
@@ -20398,7 +20641,10 @@ var absolutePathRule = {
       ctx,
       this.id,
       "warning",
-      (t) => ABS_PATH_RE.exec(t)?.[0] ?? LINK_ABS_RE.exec(t)?.[0],
+      (t) => {
+        const hit = ABS_PATH_RE.exec(t)?.[0] ?? LINK_ABS_RE.exec(t)?.[0];
+        return hit?.includes("<") === true ? void 0 : hit;
+      },
       (hit) => `absolute path ${hit} breaks on other machines`,
       "use a repo-relative path like ./scripts/build.sh"
     );
@@ -20412,7 +20658,7 @@ var ACTIVE_RULES = [
   codexBudgetRule,
   claudeLengthRule,
   stubRule,
-  claudeUnmanagedRule,
+  claudeIgnoresAgentsRule,
   geminiUnwiredRule,
   sprawlRule,
   todoRotRule,
@@ -20435,7 +20681,7 @@ function contextFromCwd(fs3, cwd, configPath) {
 // src/score.ts
 var WIRING_RULES = /* @__PURE__ */ new Set([
   "stub-broken",
-  "claude-unmanaged",
+  "claude-ignores-agents",
   "gemini-unwired",
   "sprawl-duplicate"
 ]);
@@ -20510,6 +20756,20 @@ var RealFs = class {
       return void 0;
     }
   }
+  isLink(path) {
+    try {
+      return (0, import_node_fs.lstatSync)(path).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  }
+  realPath(path) {
+    try {
+      return (0, import_node_fs.realpathSync)(path);
+    } catch {
+      return void 0;
+    }
+  }
   writeUtf8(path, content) {
     (0, import_node_fs.mkdirSync)((0, import_node_path.dirname)(path), { recursive: true });
     (0, import_node_fs.writeFileSync)(path, content, "utf8");
@@ -20537,8 +20797,33 @@ function actionEvaluate(workspace, failOn, configPath) {
   const fail = failOn === "warning" ? findings.length > 0 : failOn === "error" ? findings.some((f) => f.severity === "error") : false;
   return { findings, score, fail, annotations };
 }
-function git(cmd) {
-  (0, import_node_child_process.execSync)(`git ${cmd}`, { stdio: "inherit" });
+function publishBadge(reportJson, repo) {
+  const dir = (0, import_node_fs2.mkdtempSync)((0, import_node_path2.join)((0, import_node_os.tmpdir)(), "agentsmd-badge-"));
+  const git = (cwd, ...args) => {
+    (0, import_node_child_process.execFileSync)("git", ["-C", cwd, ...args], { stdio: "inherit" });
+  };
+  const succeeds = (cwd, ...args) => (0, import_node_child_process.spawnSync)("git", ["-C", cwd, ...args], { stdio: "ignore" }).status === 0;
+  const exists2 = succeeds(repo, "ls-remote", "--exit-code", "--heads", "origin", "gh-pages");
+  if (exists2) {
+    git(repo, "fetch", "--depth=1", "origin", "gh-pages");
+    git(repo, "worktree", "add", "--detach", dir, "FETCH_HEAD");
+  } else {
+    git(repo, "worktree", "add", "--detach", dir);
+    git(dir, "checkout", "--orphan", "agentsmd-badge");
+    git(dir, "rm", "-rfq", "--ignore-unmatch", ".");
+  }
+  try {
+    (0, import_node_fs2.writeFileSync)((0, import_node_path2.join)(dir, "score.json"), reportJson);
+    git(dir, "add", "-f", "score.json");
+    if (!succeeds(dir, "diff", "--cached", "--quiet")) {
+      const bot = ["-c", "user.name=agentsmd-bot", "-c", "user.email=agentsmd@users.noreply.github.com"];
+      git(dir, ...bot, "commit", "-qm", "agentsmd: update score badge data");
+      git(dir, "push", "origin", "HEAD:refs/heads/gh-pages");
+    }
+  } finally {
+    git(repo, "worktree", "remove", "--force", dir);
+    if (!exists2) succeeds(repo, "branch", "-D", "agentsmd-badge");
+  }
 }
 function main() {
   const failOnRaw = getInput("fail-on") || "error";
@@ -20566,14 +20851,7 @@ function main() {
     const ref = process.env.GITHUB_REF ?? "";
     if (ref.endsWith("/main") || ref.endsWith("/master")) {
       try {
-        git(`config user.name agentsmd-bot`);
-        git(`config user.email agentsmd@users.noreply.github.com`);
-        git(`checkout --orphan gh-pages`);
-        git(`rm -rf --quiet .`);
-        (0, import_node_fs2.writeFileSync)("score.json", reportJson);
-        git(`add score.json`);
-        git(`commit -m "agentsmd: update score badge data"`);
-        git(`push origin gh-pages --force`);
+        publishBadge(reportJson, workspace);
       } catch (e) {
         warning(`badge-write failed: ${String(e)}`);
       }
@@ -20591,7 +20869,8 @@ main();
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   actionEvaluate,
-  formatAnnotation
+  formatAnnotation,
+  publishBadge
 });
 /*! Bundled license information:
 

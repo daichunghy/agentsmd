@@ -2,6 +2,8 @@ import { RealFs, type FileReader } from "./fs-types.js";
 import { findRepoRoot } from "./discovery.js";
 import { contextFromCwd, lint } from "./lint.js";
 import { computeScore } from "./score.js";
+import { explain } from "./explain.js";
+import { resolveTargetDir } from "./target-dir.js";
 import { runDoctor } from "./wiring.js";
 import { VERSION } from "./version.js";
 
@@ -46,6 +48,14 @@ const MCP_TOOLS = [
     inputSchema: {
       type: "object",
       properties: {},
+    },
+  },
+  {
+    name: "agentsmd_explain",
+    description: "List which instruction files each agent reads and skips when started in a folder, and why.",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string", description: "Folder or file; default is the current folder." } },
     },
   },
   {
@@ -137,8 +147,8 @@ export function handleRpc(
   }
 
   if (method === "tools/call") {
-    const toolName = (params as { name?: string })?.name;
-    const toolResult = executeTool(toolName, fs, cwd);
+    const call = params as { name?: string; arguments?: { path?: unknown } } | undefined;
+    const toolResult = executeTool(call?.name, fs, cwd, call?.arguments?.path);
     send({
       jsonrpc: "2.0",
       id,
@@ -160,7 +170,8 @@ export function handleRpc(
 function executeTool(
   name: string | undefined,
   fs: FileReader,
-  cwd: string
+  cwd: string,
+  path?: unknown
 ): { content: Array<{ type: "text"; text: string }>; isError?: boolean } {
   const root = findRepoRoot(fs, cwd);
   if (root === undefined) {
@@ -194,6 +205,17 @@ function executeTool(
       const findings = lint(ctx);
       const score = computeScore(ctx, findings);
       const text = JSON.stringify(score, null, 2);
+      return { content: [{ type: "text", text }] };
+    }
+    case "agentsmd_explain": {
+      const dir = resolveTargetDir(ctx, cwd, typeof path === "string" ? path : undefined);
+      if (dir === undefined) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "Error: path is not inside this repository." }],
+        };
+      }
+      const text = JSON.stringify({ directory: dir, tools: explain(ctx, dir) }, null, 2);
       return { content: [{ type: "text", text }] };
     }
     case "agentsmd_get_instructions": {

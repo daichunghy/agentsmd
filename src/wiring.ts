@@ -1,9 +1,15 @@
 import { codexChain } from "./targets/codex.js";
-import { claudeState } from "./targets/claude.js";
-import { geminiState } from "./targets/gemini.js";
-import { claudeFindings } from "./targets/claude.js";
-import { geminiFindings } from "./targets/gemini.js";
+import { claudeFindings, claudeState, type ClaudeState } from "./targets/claude.js";
+import { geminiFindings, geminiState } from "./targets/gemini.js";
 import type { Finding, RuleContext } from "./rules/types.js";
+
+const CLAUDE_SUMMARY: Record<ClaudeState, string> = {
+  "no-agents": "no AGENTS.md",
+  native: "native AGENTS.md (v2.1.277 or later)",
+  wired: "wired through CLAUDE.md",
+  ignored: "ignores AGENTS.md",
+  broken: "broken stub",
+};
 
 export interface DoctorResult {
   findings: Finding[];
@@ -27,7 +33,7 @@ export function runDoctor(ctx: RuleContext): DoctorResult {
     `copilot: cloud agent reads AGENTS.md natively; chat instructions ${
       ctx.inv.copilotInstructions !== undefined ? "present" : "absent"
     }`,
-    `claude-code: ${claude}`,
+    `claude-code: ${CLAUDE_SUMMARY[claude]}`,
     `gemini-cli: ${gemini}`,
   ];
   const findings = [...claudeFindings(ctx.fs, ctx.inv), ...geminiFindings(ctx.fs, ctx.inv)];

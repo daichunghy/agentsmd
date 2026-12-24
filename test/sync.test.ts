@@ -15,11 +15,11 @@ const IMPORT_BLOCK =
   "<!-- agentsmd:begin:import -->\n@AGENTS.md\n<!-- agentsmd:end:import -->\n";
 
 describe("sync claude stub", () => {
-  it("creates a pristine stub when CLAUDE.md is absent", () => {
+  it("creates a pristine stub for older Claude Code only when asked", () => {
     const { fs, inv } = make({ ".git/config": "", "AGENTS.md": "# g\n" });
-    expect(runSync(fs, inv, { adopt: false, copilotCopy: false }).changed).toEqual(["CLAUDE.md"]);
+    expect(runSync(fs, inv, { adopt: false, claudeStub: true, copilotCopy: false }).changed).toEqual(["CLAUDE.md"]);
     expect(fs.readUtf8("CLAUDE.md")).toBe(IMPORT_BLOCK);
-    expect(claudeState(fs, inv)).toBe("managed-intact");
+    expect(claudeState(fs, inv)).toBe("wired");
   });
 
   it("repairs a broken stub while preserving claude-only content", () => {
@@ -31,7 +31,7 @@ describe("sync claude stub", () => {
     const text = fs.readUtf8("CLAUDE.md") ?? "";
     expect(text).toContain("@AGENTS.md");
     expect(text).toContain("Claude-specific rule\n");
-    expect(claudeState(fs, inv)).toBe("managed-intact");
+    expect(claudeState(fs, inv)).toBe("wired");
   });
 
   it("refuses unmanaged files without --adopt and wraps with it", () => {
@@ -48,7 +48,7 @@ describe("sync claude stub", () => {
     const text = fs.readUtf8("CLAUDE.md") ?? "";
     expect(text).toContain(IMPORT_BLOCK);
     expect(text).toContain("# my own rules\nmore\n");
-    expect(claudeState(fs, inv)).toBe("managed-intact");
+    expect(claudeState(fs, inv)).toBe("wired");
   });
 });
 
@@ -84,10 +84,10 @@ describe("sync gemini", () => {
     expect(geminiState(fs, inv)).toBe("wired");
   });
 
-  it("still ensures the Claude stub for single-tool repos (spec §7)", () => {
+  it("writes nothing when only AGENTS.md exists: Claude Code reads it natively", () => {
     const { fs, inv } = make({ ".git/config": "", "AGENTS.md": "# g\n" });
-    expect(runSync(fs, inv, { adopt: false, copilotCopy: false }).changed).toEqual(["CLAUDE.md"]);
     expect(runSync(fs, inv, { adopt: false, copilotCopy: false }).changed).toEqual([]);
+    expect(fs.readUtf8("CLAUDE.md")).toBeUndefined();
   });
 });
 
