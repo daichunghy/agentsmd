@@ -10,8 +10,10 @@ import { RealFs } from "../fs-types.js";
 
 /** One GitHub workflow command annotation per finding. */
 export function formatAnnotation(f: Finding): string {
-  const msg = `agentsmd ${f.ruleId}: ${f.message}`.replace(/\n/g, " ");
-  return `::${f.severity} file=${f.file},line=${f.line}::${msg}`;
+  const escapeData = (value: string) => value.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+  const file = escapeData(f.file).replace(/:/g, "%3A").replace(/,/g, "%2C");
+  const msg = escapeData(`agentsmd ${f.ruleId}: ${f.message} (fix: ${f.fixHint})`);
+  return `::${f.severity} file=${file},line=${f.line}::${msg}`;
 }
 
 export interface ActionResult {
