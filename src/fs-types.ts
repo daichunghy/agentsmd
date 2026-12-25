@@ -1,8 +1,10 @@
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   writeFileSync,
 } from "node:fs";
 import { dirname } from "node:path";
@@ -16,6 +18,10 @@ export interface FileReader {
   exists(path: string): boolean;
   /** Direct child names of a directory, sorted; undefined for missing paths. */
   listDir(path: string): string[] | undefined;
+  /** True when the path itself is a symbolic link. */
+  isLink(path: string): boolean;
+  /** Path with every symlink resolved, or undefined when it does not exist. */
+  realPath(path: string): string | undefined;
 }
 
 export interface WriteReader extends FileReader {
@@ -47,6 +53,22 @@ export class RealFs implements WriteReader {
   listDir(path: string): string[] | undefined {
     try {
       return readdirSync(path).sort();
+    } catch {
+      return undefined;
+    }
+  }
+
+  isLink(path: string): boolean {
+    try {
+      return lstatSync(path).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  }
+
+  realPath(path: string): string | undefined {
+    try {
+      return realpathSync(path);
     } catch {
       return undefined;
     }

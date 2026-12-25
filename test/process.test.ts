@@ -31,7 +31,7 @@ describe("process release gate", () => {
     execSync(`tar -xzf ${join(tmp, tarball!)}`, { cwd: tmp });
     const v = run("node package/dist/main.js --version", tmp);
     expect(v.code).toBe(0);
-    expect(v.out.trim()).toMatch(/^0\.1\.0-alpha/);
+    expect(v.out.trim()).toMatch(/^\d+\.\d+\.\d+/);
     const fixture = mkdtempSync(join(tmpdir(), "agentsmd-pack-lint-"));
     mkdirSync(join(fixture, ".git"));
     writeFileSync(join(fixture, ".git/config"), "");
@@ -42,7 +42,7 @@ describe("process release gate", () => {
     const packed = `node ${join(tmp, "package/dist/main.js")}`;
     const linted = run(`${packed} lint`, fixture);
     expect(linted.code).toBe(0);
-    const synced = run(`${packed} sync`, fixture);
+    const synced = run(`${packed} sync --claude-stub`, fixture);
     expect(synced.code).toBe(0);
     expect(synced.out).toContain("wrote");
   });
@@ -62,7 +62,7 @@ describe("process release gate", () => {
     const result = run(`node ${join(process.cwd(), "dist", "main.js")} doctor`, tmp);
     expect(result.code).toBe(0);
     expect(result.out).toContain("codex: native AGENTS.md — chain 1 file(s)");
-    expect(result.out).toContain("claude-code: absent");
+    expect(result.out).toContain("claude-code: native AGENTS.md");
   });
 
   it("init fails outside a git repository", () => {

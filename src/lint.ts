@@ -6,7 +6,7 @@ import { deadCommandRule } from "./rules/dead-command.js";
 import { deadPathRule } from "./rules/dead-path.js";
 import { runRules } from "./rules/registry.js";
 import type { Finding, Rule, RuleContext } from "./rules/types.js";
-import { claudeUnmanagedRule, stubRule } from "./targets/claude.js";
+import { claudeIgnoresAgentsRule, stubRule } from "./targets/claude.js";
 import { geminiUnwiredRule } from "./targets/gemini.js";
 import { sprawlRule } from "./rules/sprawl.js";
 import { absolutePathRule, secretLikeRule, todoRotRule } from "./rules/hygiene.js";
@@ -18,7 +18,7 @@ export const ACTIVE_RULES: Rule[] = [
   codexBudgetRule,
   claudeLengthRule,
   stubRule,
-  claudeUnmanagedRule,
+  claudeIgnoresAgentsRule,
   geminiUnwiredRule,
   sprawlRule,
   todoRotRule,

@@ -15,7 +15,7 @@ export interface ScoreReport {
 
 const WIRING_RULES = new Set([
   "stub-broken",
-  "claude-unmanaged",
+  "claude-ignores-agents",
   "gemini-unwired",
   "sprawl-duplicate",
 ]);

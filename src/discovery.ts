@@ -15,12 +15,15 @@ export interface RepoInventory {
   overrideFiles: string[];
   claude: string | undefined;
   claudeDot: string | undefined;
+  claudeLocal: string | undefined;
   gemini: string | undefined;
   geminiSettings: string | undefined;
   copilotInstructions: string | undefined;
   copilotPathInstructions: string[];
   cursorRules: string[];
   instructionFiles: string[];
+  /** Every file seen during discovery, repo-relative and sorted. */
+  files: string[];
   config: ResolvedConfig;
 }
 
@@ -39,6 +42,8 @@ export function findRepoRoot(fs: FileReader, cwd: string): string | undefined {
 const SKIP_DIRS = new Set([".git", "node_modules", "dist", ".agentsmd-tmp"]);
 /** Skip only when the directory is at the repository root. */
 const SKIP_ROOT_DIRS = new Set(["fixtures", "coverage", "action-dist"]);
+/** Installed skill packs carry their own AGENTS.md; those are not repo instructions. */
+const VENDORED = /(^|\/)\.?(agents|claude|codex|cursor|github|opencode)\/skills?\//;
 
 /** Build the full inventory of agent-instruction files for the repo. */
 export function buildInventory(
@@ -56,6 +61,7 @@ export function buildInventory(
   walk(fs, root, "", allFiles, config.ignore);
 
   for (const rel of allFiles) {
+    if (VENDORED.test(rel)) continue;
     const base = rel.split("/").pop() ?? rel;
     const dir = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
     if (base === "AGENTS.md") {
@@ -97,12 +103,14 @@ export function buildInventory(
     overrideFiles,
     claude: at("CLAUDE.md"),
     claudeDot: at(".claude/CLAUDE.md"),
+    claudeLocal: at("CLAUDE.local.md"),
     gemini: at("GEMINI.md"),
     geminiSettings: at(".gemini/settings.json"),
     copilotInstructions: at(".github/copilot-instructions.md"),
     copilotPathInstructions,
     cursorRules,
     instructionFiles,
+    files: allFiles.sort(),
     config,
   };
 }
@@ -129,6 +137,8 @@ function walk(
     if (fs.listDir(join(root, rel)) !== undefined) {
       if (SKIP_DIRS.has(name)) continue;
       if (dir === "" && SKIP_ROOT_DIRS.has(name)) continue;
+      // A linked directory is listed at its real location (and may loop).
+      if (fs.isLink(join(root, rel))) continue;
       walk(fs, root, rel, out, ignore);
     } else {
       out.push(rel);

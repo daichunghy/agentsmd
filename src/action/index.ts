@@ -1,6 +1,8 @@
 import * as core from "@actions/core";
-import { execSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { canonicalJson } from "../canonical-json.js";
 import { ConfigError } from "../config.js";
 import { contextFromCwd, lint } from "../lint.js";
@@ -50,8 +52,38 @@ export function actionEvaluate(
   return { findings, score, fail, annotations };
 }
 
-function git(cmd: string): void {
-  execSync(`git ${cmd}`, { stdio: "inherit" });
+/**
+ * Add score.json to gh-pages from a temporary worktree: the checkout stays as
+ * it was, other files on the branch are kept and nothing is force-pushed.
+ */
+export function publishBadge(reportJson: string, repo: string): void {
+  const dir = mkdtempSync(join(tmpdir(), "agentsmd-badge-"));
+  const git = (cwd: string, ...args: string[]): void => {
+    execFileSync("git", ["-C", cwd, ...args], { stdio: "inherit" });
+  };
+  const succeeds = (cwd: string, ...args: string[]): boolean =>
+    spawnSync("git", ["-C", cwd, ...args], { stdio: "ignore" }).status === 0;
+  const exists = succeeds(repo, "ls-remote", "--exit-code", "--heads", "origin", "gh-pages");
+  if (exists) {
+    git(repo, "fetch", "--depth=1", "origin", "gh-pages");
+    git(repo, "worktree", "add", "--detach", dir, "FETCH_HEAD");
+  } else {
+    git(repo, "worktree", "add", "--detach", dir);
+    git(dir, "checkout", "--orphan", "agentsmd-badge");
+    git(dir, "rm", "-rfq", "--ignore-unmatch", ".");
+  }
+  try {
+    writeFileSync(join(dir, "score.json"), reportJson);
+    git(dir, "add", "-f", "score.json");
+    if (!succeeds(dir, "diff", "--cached", "--quiet")) {
+      const bot = ["-c", "user.name=agentsmd-bot", "-c", "user.email=agentsmd@users.noreply.github.com"];
+      git(dir, ...bot, "commit", "-qm", "agentsmd: update score badge data");
+      git(dir, "push", "origin", "HEAD:refs/heads/gh-pages");
+    }
+  } finally {
+    git(repo, "worktree", "remove", "--force", dir);
+    if (!exists) succeeds(repo, "branch", "-D", "agentsmd-badge");
+  }
 }
 
 function main(): void {
@@ -81,14 +113,7 @@ function main(): void {
     const ref = process.env.GITHUB_REF ?? "";
     if (ref.endsWith("/main") || ref.endsWith("/master")) {
       try {
-        git(`config user.name agentsmd-bot`);
-        git(`config user.email agentsmd@users.noreply.github.com`);
-        git(`checkout --orphan gh-pages`);
-        git(`rm -rf --quiet .`);
-        writeFileSync("score.json", reportJson);
-        git(`add score.json`);
-        git(`commit -m "agentsmd: update score badge data"`);
-        git(`push origin gh-pages --force`);
+        publishBadge(reportJson, workspace);
       } catch (e) {
         core.warning(`badge-write failed: ${String(e)}`);
       }
