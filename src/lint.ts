@@ -40,7 +40,8 @@ export function contextFromCwd(
   if (root === undefined) {
     return { error: "not inside a git repository" };
   }
-  const cwdRel = cwd === root ? "" : cwd.slice(root.length).replace(/^\//, "");
+  const normalizedCwd = cwd.replace(/\\/g, "/");
+  const cwdRel = normalizedCwd === root ? "" : normalizedCwd.slice(root.length).replace(/^\//, "");
   const inv = buildInventory(fs, root, cwdRel, configPath ?? "agentsmd.config.json");
   return { ctx: { fs, inv } };
 }

@@ -2,7 +2,8 @@
 
 ## Setup
 
-Run `npm install` once; Node >= 18.
+Use Node.js 22.12+ for source development (CI uses Node 22). Run `npm ci`.
+The packaged CLI's runtime requirement is Node.js >=18.
 
 ## Build
 

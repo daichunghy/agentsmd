@@ -142,3 +142,9 @@ layout and the tool version.
 See [CONTRIBUTING](.github/CONTRIBUTING.md) and the
 [good first issues](https://github.com/daichunghy/agentsmd/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22).
 `npm run verify` must pass. [Changelog](CHANGELOG.md) · [Security](.github/SECURITY.md) · MIT
+
+## Windows notes (`npm pack` / bin)
+
+For a focused Windows repository-discovery smoke test from a source checkout,
+run `npm run build` followed by `npm run test:windows-pack`. The CI workflow
+runs this test on `windows-latest` using a real temporary Git repository.
