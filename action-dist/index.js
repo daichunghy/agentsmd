@@ -1859,10 +1859,66 @@ var require_request = __commonJS({
           return false;
         }
       }
-      onUpgrade(statusCode, headers, socket) {
+      /**
+       * @param {number|null} statusCode
+       * @param {Buffer[]|null} headers
+       * @param {import('node:stream').Duplex} socket
+       * @param {string} [statusText]
+       */
+      onUpgrade(statusCode, headers, socket, statusText = "") {
+        this.onFinally();
         assert(!this.aborted);
         assert(!this.completed);
-        return this[kHandler].onUpgrade(statusCode, headers, socket);
+        if (statusCode !== null) {
+          this.#publishUpgradeHeaders(statusCode, headers, statusText);
+        }
+        const result = this[kHandler].onUpgrade(statusCode, headers, socket);
+        if (!this.aborted) {
+          this.completed = true;
+          if (statusCode !== null) {
+            this.#publishUpgradeTrailers();
+          }
+        }
+        return result;
+      }
+      /**
+       * @param {number} statusCode
+       * @param {import('node:http2').IncomingHttpHeaders} headers
+       * @param {(headers: import('node:http2').IncomingHttpHeaders) => Buffer[]} parseHeaders
+       * @param {string} [statusText]
+       */
+      onUpgradeResponse(statusCode, headers, parseHeaders, statusText = "") {
+        assert(!this.aborted);
+        assert(this.completed);
+        if (channels.headers.hasSubscribers) {
+          this.#publishUpgradeHeaders(statusCode, parseHeaders(headers), statusText);
+        }
+        this.#publishUpgradeTrailers();
+      }
+      /**
+       * @param {Error} error
+       */
+      onUpgradeError(error2) {
+        assert(!this.aborted);
+        assert(this.completed);
+        if (channels.error.hasSubscribers) {
+          channels.error.publish({ request: this, error: error2 });
+        }
+      }
+      /**
+       * @param {number} statusCode
+       * @param {Buffer[]} headers
+       * @param {string} statusText
+       */
+      #publishUpgradeHeaders(statusCode, headers, statusText) {
+        if (channels.headers.hasSubscribers) {
+          channels.headers.publish({ request: this, response: { statusCode, headers, statusText } });
+        }
+      }
+      #publishUpgradeTrailers() {
+        if (channels.trailers.hasSubscribers) {
+          channels.trailers.publish({ request: this, trailers: [] });
+        }
       }
       onComplete(trailers) {
         this.onFinally();
@@ -2047,6 +2103,7 @@ var require_dispatcher = __commonJS({
 var require_dispatcher_base = __commonJS({
   "node_modules/undici/lib/dispatcher/dispatcher-base.js"(exports2, module2) {
     "use strict";
+    var buffer = require("node:buffer");
     var Dispatcher = require_dispatcher();
     var {
       ClientDestroyedError,
@@ -2058,6 +2115,7 @@ var require_dispatcher_base = __commonJS({
     var kOnClosed = /* @__PURE__ */ Symbol("onClosed");
     var kInterceptedDispatch = /* @__PURE__ */ Symbol("Intercepted Dispatch");
     var kWebSocketOptions = /* @__PURE__ */ Symbol("webSocketOptions");
+    var kEventSourceOptions = /* @__PURE__ */ Symbol("eventSourceOptions");
     var DispatcherBase = class extends Dispatcher {
       constructor(opts) {
         super();
@@ -2066,11 +2124,17 @@ var require_dispatcher_base = __commonJS({
         this[kClosed] = false;
         this[kOnClosed] = [];
         this[kWebSocketOptions] = opts?.webSocket ?? {};
+        this[kEventSourceOptions] = opts?.eventSource ?? {};
       }
       get webSocketOptions() {
         return {
           maxFragments: this[kWebSocketOptions].maxFragments ?? 131072,
           maxPayloadSize: this[kWebSocketOptions].maxPayloadSize ?? 128 * 1024 * 1024
+        };
+      }
+      get eventSourceOptions() {
+        return {
+          maxEventSize: this[kEventSourceOptions].maxEventSize ?? buffer.kStringMaxLength
         };
       }
       get destroyed() {
@@ -5908,8 +5972,20 @@ var require_client_h1 = __commonJS({
       finish() {
         assert(currentParser === null);
         assert(this.ptr != null);
-        assert(!this.paused);
         const { llhttp } = this;
+        if (this.paused) {
+          let data;
+          do {
+            llhttp.llhttp_resume(this.ptr);
+            this.paused = false;
+            data = this.socket.read() || EMPTY_BUF;
+            this.execute(data);
+          } while (this.paused && data.length > 0);
+          if (this.paused) {
+            llhttp.llhttp_resume(this.ptr);
+            this.paused = false;
+          }
+        }
         let ret;
         try {
           currentParser = this;
@@ -6005,7 +6081,7 @@ var require_client_h1 = __commonJS({
         }
       }
       onUpgrade(head) {
-        const { upgrade, client, socket, headers, statusCode } = this;
+        const { upgrade, client, socket, headers, statusCode, statusText } = this;
         assert(upgrade);
         assert(client[kSocket] === socket);
         assert(!socket.destroyed);
@@ -6030,9 +6106,10 @@ var require_client_h1 = __commonJS({
         client[kQueue][client[kRunningIdx]++] = null;
         client.emit("disconnect", client[kUrl], [client], new InformationalError("upgrade"));
         try {
-          request.onUpgrade(statusCode, headers, socket);
-        } catch (err) {
-          util.destroy(socket, err);
+          request.onUpgrade(statusCode, headers, socket, statusText);
+        } catch (error2) {
+          util.errorRequest(client, request, error2);
+          util.destroy(socket, error2);
         }
         client[kResume]();
       }
@@ -6219,7 +6296,6 @@ var require_client_h1 = __commonJS({
       socket[kSocketUsed] = false;
       socket[kParser] = new Parser(client, socket, llhttpInstance);
       addListener(socket, "error", function(err) {
-        assert(err.code !== "ERR_TLS_CERT_ALTNAME_INVALID");
         const parser = this[kParser];
         if (err.code === "ECONNRESET" && parser.statusCode && !parser.shouldKeepAlive) {
           const parserErr = parser.finish();
@@ -6324,21 +6400,20 @@ var require_client_h1 = __commonJS({
     }
     function clearIdleSocketValidation(socket) {
       if (socket[kIdleSocketValidationTimeout]) {
-        clearTimeout(socket[kIdleSocketValidationTimeout]);
+        clearImmediate(socket[kIdleSocketValidationTimeout]);
         socket[kIdleSocketValidationTimeout] = null;
       }
       socket[kIdleSocketValidation] = 0;
     }
     function scheduleIdleSocketValidation(client, socket) {
       socket[kIdleSocketValidation] = 1;
-      socket[kIdleSocketValidationTimeout] = setTimeout(() => {
+      socket[kIdleSocketValidationTimeout] = setImmediate(() => {
         socket[kIdleSocketValidationTimeout] = null;
         socket[kIdleSocketValidation] = 2;
         if (client[kSocket] === socket && !socket.destroyed) {
           client[kResume]();
         }
-      }, 0);
-      socket[kIdleSocketValidationTimeout].unref?.();
+      });
     }
     function resumeH1(client) {
       const socket = client[kSocket];
@@ -6436,11 +6511,17 @@ var require_client_h1 = __commonJS({
       }
       const socket = client[kSocket];
       clearIdleSocketValidation(socket);
-      const abort = (err) => {
-        if (request.aborted || request.completed) {
+      const abort = (error2) => {
+        if (request.aborted) {
           return;
         }
-        util.errorRequest(client, request, err || new RequestAbortedError());
+        if (request.completed) {
+          if (request.upgrade || request.method === "CONNECT") {
+            util.destroy(socket, new InformationalError("aborted"));
+          }
+          return;
+        }
+        util.errorRequest(client, request, error2 || new RequestAbortedError());
         util.destroy(body);
         util.destroy(socket, new InformationalError("aborted"));
       };
@@ -6796,6 +6877,7 @@ var require_client_h2 = __commonJS({
   "node_modules/undici/lib/dispatcher/client-h2.js"(exports2, module2) {
     "use strict";
     var assert = require("node:assert");
+    var { errorMonitor } = require("node:events");
     var { pipeline } = require("node:stream");
     var util = require_util();
     var {
@@ -6856,6 +6938,10 @@ var require_client_h2 = __commonJS({
       }
       return result;
     }
+    function parseH2ResponseHeaders(headers) {
+      const { [HTTP2_HEADER_STATUS]: _statusCode, ...realHeaders } = headers;
+      return parseH2Headers(realHeaders);
+    }
     async function connectH2(client, socket) {
       client[kSocket] = socket;
       if (!h2ExperimentalWarned) {
@@ -6893,7 +6979,6 @@ var require_client_h2 = __commonJS({
       client[kHTTP2Session] = session;
       socket[kHTTP2Session] = session;
       util.addListener(socket, "error", function(err) {
-        assert(err.code !== "ERR_TLS_CERT_ALTNAME_INVALID");
         this[kError] = err;
         this[kClient][kOnError](err);
       });
@@ -6952,7 +7037,6 @@ var require_client_h2 = __commonJS({
       }
     }
     function onHttp2SessionError(err) {
-      assert(err.code !== "ERR_TLS_CERT_ALTNAME_INVALID");
       this[kSocket][kError] = err;
       this[kClient][kOnError](err);
     }
@@ -7019,16 +7103,22 @@ var require_client_h2 = __commonJS({
       const { hostname, port } = client[kUrl];
       headers[HTTP2_HEADER_AUTHORITY] = host || `${hostname}${port ? `:${port}` : ""}`;
       headers[HTTP2_HEADER_METHOD] = method;
-      const abort = (err) => {
-        if (request.aborted || request.completed) {
+      const abort = (error2) => {
+        if (request.aborted) {
           return;
         }
-        err = err || new RequestAbortedError();
-        util.errorRequest(client, request, err);
-        if (stream != null) {
-          util.destroy(stream, err);
+        if (request.completed) {
+          if (method === "CONNECT" && stream != null) {
+            util.destroy(stream, error2 || new RequestAbortedError());
+          }
+          return;
         }
-        util.destroy(body, err);
+        error2 = error2 || new RequestAbortedError();
+        util.errorRequest(client, request, error2);
+        if (stream != null) {
+          util.destroy(stream, error2);
+        }
+        util.destroy(body, error2);
         client[kQueue][client[kRunningIdx]++] = null;
         client[kResume]();
       };
@@ -7043,18 +7133,42 @@ var require_client_h2 = __commonJS({
       if (method === "CONNECT") {
         session.ref();
         stream = session.request(headers, { endStream: false, signal });
-        if (stream.id && !stream.pending) {
-          request.onUpgrade(null, null, stream);
-          ++session[kOpenStreams];
-          client[kQueue][client[kRunningIdx]++] = null;
-        } else {
-          stream.once("ready", () => {
+        let upgradeResponseFinished = false;
+        const onResponse = (headers2) => {
+          upgradeResponseFinished = true;
+          stream.off(errorMonitor, onUpgradeError);
+          request.onUpgradeResponse(Number(headers2[HTTP2_HEADER_STATUS]), headers2, parseH2ResponseHeaders);
+        };
+        const onUpgradeError = (error2) => {
+          upgradeResponseFinished = true;
+          stream.off("response", onResponse);
+          request.onUpgradeError(error2);
+        };
+        const onReady = () => {
+          try {
             request.onUpgrade(null, null, stream);
-            ++session[kOpenStreams];
-            client[kQueue][client[kRunningIdx]++] = null;
-          });
-        }
+          } catch (error2) {
+            stream.off("response", onResponse);
+            abort(error2);
+            return;
+          }
+          if (request.aborted) {
+            return;
+          }
+          stream.off("error", abort);
+          stream.once(errorMonitor, onUpgradeError);
+          client[kQueue][client[kRunningIdx]++] = null;
+        };
+        stream.once("response", onResponse);
+        stream.once("error", abort);
+        ++session[kOpenStreams];
+        onReady();
         stream.once("close", () => {
+          if (!upgradeResponseFinished && request.completed) {
+            stream.off("response", onResponse);
+            stream.off(errorMonitor, onUpgradeError);
+            request.onUpgradeError(new InformationalError(`HTTP/2: "stream error" received - code ${stream.rstCode}`));
+          }
           session[kOpenStreams] -= 1;
           if (session[kOpenStreams] === 0) session.unref();
         });
@@ -7414,8 +7528,12 @@ var require_redirect_handler = __commonJS({
         }
         const { origin, pathname, search } = util.parseURL(new URL(this.location, this.opts.origin && new URL(this.opts.path, this.opts.origin)));
         const path = search ? `${pathname}${search}` : pathname;
-        this.opts.headers = cleanRequestHeaders(this.opts.headers, statusCode === 303, this.opts.origin !== origin);
+        const crossOrigin = !this.opts.origin || new URL(this.opts.origin).origin !== origin;
+        this.opts.headers = cleanRequestHeaders(this.opts.headers, statusCode === 303, crossOrigin);
         this.opts.path = path;
+        if (crossOrigin && this.opts.servername != null) {
+          this.opts.servername = null;
+        }
         this.opts.origin = origin;
         this.opts.maxRedirections = 0;
         this.opts.query = null;
@@ -7616,9 +7734,10 @@ var require_client = __commonJS({
         // h2
         maxConcurrentStreams,
         allowH2,
-        webSocket
+        webSocket,
+        eventSource
       } = {}) {
-        super({ webSocket });
+        super({ webSocket, eventSource });
         if (keepAlive !== void 0) {
           throw new InvalidArgumentError("unsupported keepAlive, use pipelining=0 instead");
         }
@@ -8515,7 +8634,7 @@ var require_agent = __commonJS({
       return opts && opts.connections === 1 ? new Client(origin, opts) : new Pool(origin, opts);
     }
     var Agent = class extends DispatcherBase {
-      constructor({ factory = defaultFactory, maxRedirections = 0, connect, ...options } = {}) {
+      constructor({ factory = defaultFactory, maxRedirections = 0, connect, tls, ...options } = {}) {
         if (typeof factory !== "function") {
           throw new InvalidArgumentError("factory must be a function.");
         }
@@ -8529,8 +8648,11 @@ var require_agent = __commonJS({
         if (connect && typeof connect !== "function") {
           connect = { ...connect };
         }
+        if (tls && typeof tls !== "function") {
+          tls = { ...tls };
+        }
         this[kInterceptors] = options.interceptors?.Agent && Array.isArray(options.interceptors.Agent) ? options.interceptors.Agent : [createRedirectInterceptor({ maxRedirections })];
-        this[kOptions] = { ...util.deepClone(options), connect };
+        this[kOptions] = { ...util.deepClone(options), connect, tls };
         this[kOptions].interceptors = options.interceptors ? { ...options.interceptors } : void 0;
         this[kMaxRedirections] = maxRedirections;
         this[kFactory] = factory;
@@ -8685,7 +8807,7 @@ var require_proxy_agent = __commonJS({
         this[kInterceptors] = opts.interceptors?.ProxyAgent && Array.isArray(opts.interceptors.ProxyAgent) ? opts.interceptors.ProxyAgent : [];
         this[kRequestTls] = opts.requestTls;
         this[kProxyTls] = opts.proxyTls;
-        this[kProxyHeaders] = opts.headers || {};
+        this[kProxyHeaders] = { ...opts.headers };
         this[kTunnelProxy] = proxyTunnel;
         if (opts.auth && opts.token) {
           throw new InvalidArgumentError("opts.auth cannot be used in combination with opts.token");
@@ -8840,16 +8962,22 @@ var require_env_http_proxy_agent = __commonJS({
           });
         }
         const { httpProxy, httpsProxy, noProxy, ...agentOpts } = opts;
-        this[kNoProxyAgent] = new Agent(agentOpts);
+        const { connect, tls, requestTls } = agentOpts;
+        const connectOpts = typeof connect === "function" ? void 0 : connect;
+        const tlsOpts = typeof tls === "object" ? tls : void 0;
+        this[kNoProxyAgent] = new Agent(
+          requestTls && typeof connect !== "function" ? { ...agentOpts, connect: { ...requestTls, ...connect } } : agentOpts
+        );
+        const proxyOpts = connectOpts || tlsOpts ? { ...agentOpts, requestTls: { ...tlsOpts, ...requestTls, ...connectOpts } } : agentOpts;
         const HTTP_PROXY = httpProxy ?? process.env.http_proxy ?? process.env.HTTP_PROXY;
         if (HTTP_PROXY) {
-          this[kHttpProxyAgent] = new ProxyAgent2({ ...agentOpts, uri: HTTP_PROXY });
+          this[kHttpProxyAgent] = new ProxyAgent2({ ...proxyOpts, uri: HTTP_PROXY });
         } else {
           this[kHttpProxyAgent] = this[kNoProxyAgent];
         }
         const HTTPS_PROXY = httpsProxy ?? process.env.https_proxy ?? process.env.HTTPS_PROXY;
         if (HTTPS_PROXY) {
-          this[kHttpsProxyAgent] = new ProxyAgent2({ ...agentOpts, uri: HTTPS_PROXY });
+          this[kHttpsProxyAgent] = new ProxyAgent2({ ...proxyOpts, uri: HTTPS_PROXY });
         } else {
           this[kHttpsProxyAgent] = this[kHttpProxyAgent];
         }
@@ -9037,6 +9165,7 @@ var require_retry_handler = __commonJS({
         this.end = null;
         this.etag = null;
         this.resume = null;
+        this.headersSent = false;
         this.handler.onConnect((reason) => {
           this.aborted = true;
           if (this.abort) {
@@ -9045,6 +9174,17 @@ var require_retry_handler = __commonJS({
             this.reason = reason;
           }
         });
+      }
+      checkpointResponseEnd(headers, resume) {
+        if (this.end == null && this.opts.method !== "HEAD") {
+          const contentLength = headers["content-length"];
+          this.end = contentLength != null ? Number(contentLength) - 1 : null;
+          assert(
+            this.end == null || Number.isFinite(this.end),
+            "invalid content-length"
+          );
+        }
+        this.resume = this.end != null ? resume : null;
       }
       onRequestSent() {
         if (this.handler.onRequestSent) {
@@ -9107,7 +9247,9 @@ var require_retry_handler = __commonJS({
         const headers = parseHeaders(rawHeaders);
         this.retryCount += 1;
         if (statusCode >= 300) {
-          if (this.retryOpts.statusCodes.includes(statusCode) === false) {
+          if (!this.headersSent && this.retryOpts.statusCodes.includes(statusCode) === false) {
+            this.headersSent = true;
+            this.checkpointResponseEnd(headers, resume);
             return this.handler.onHeaders(
               statusCode,
               rawHeaders,
@@ -9162,8 +9304,15 @@ var require_retry_handler = __commonJS({
             return false;
           }
           const { start, size, end = size - 1 } = contentRange;
-          assert(this.start === start, "content-range mismatch");
-          assert(this.end == null || this.end === end, "content-range mismatch");
+          if (this.start !== start || this.end != null && this.end !== end) {
+            this.abort(
+              new RequestRetryError("Content-Range mismatch", statusCode, {
+                headers,
+                data: { count: this.retryCount }
+              })
+            );
+            return false;
+          }
           this.resume = resume;
           return true;
         }
@@ -9171,6 +9320,7 @@ var require_retry_handler = __commonJS({
           if (statusCode === 206) {
             const range = parseRangeHeader(headers["content-range"]);
             if (range == null) {
+              this.headersSent = true;
               return this.handler.onHeaders(
                 statusCode,
                 rawHeaders,
@@ -9202,6 +9352,7 @@ var require_retry_handler = __commonJS({
             "invalid content-length"
           );
           this.resume = resume;
+          this.headersSent = true;
           this.etag = headers.etag != null ? headers.etag : null;
           if (this.etag != null && this.etag.startsWith("W/")) {
             this.etag = null;
@@ -9229,7 +9380,7 @@ var require_retry_handler = __commonJS({
         return this.handler.onComplete(rawTrailers);
       }
       onError(err) {
-        if (this.aborted || isDisturbed(this.opts.body)) {
+        if (this.aborted || isDisturbed(this.opts.body) || this.headersSent && this.resume == null) {
           return this.handler.onError(err);
         }
         if (this.retryCount - this.retryCountCheckpoint > 0) {
@@ -9952,6 +10103,7 @@ var require_api_stream = __commonJS({
         this.body = body;
         this.onInfo = onInfo || null;
         this.throwOnError = throwOnError || false;
+        this.responseStarted = false;
         if (util.isStream(body)) {
           body.on("error", (err) => {
             this.onError(err);
@@ -10009,11 +10161,14 @@ var require_api_stream = __commonJS({
               util.destroy(res2, err);
             }
             this.callback = null;
-            this.runInAsyncScope(callback2, null, err || null, { opaque: opaque2, trailers });
+            if (callback2) {
+              this.runInAsyncScope(callback2, null, err || null, { opaque: opaque2, trailers });
+            }
             if (err) {
               abort();
             }
           });
+          this.responseStarted = true;
         }
         res.on("drain", resume);
         this.res = res;
@@ -10040,7 +10195,7 @@ var require_api_stream = __commonJS({
         if (res) {
           this.res = null;
           util.destroy(res, err);
-        } else if (callback) {
+        } else if (callback && !this.responseStarted) {
           this.callback = null;
           queueMicrotask(() => {
             this.runInAsyncScope(callback, null, err, { opaque });
@@ -11294,6 +11449,7 @@ var require_global2 = __commonJS({
     var globalDispatcher = /* @__PURE__ */ Symbol.for("undici.globalDispatcher.1");
     var { InvalidArgumentError } = require_errors();
     var Agent = require_agent();
+    var fallbackDispatcher;
     if (getGlobalDispatcher() === void 0) {
       setGlobalDispatcher(new Agent());
     }
@@ -11301,15 +11457,23 @@ var require_global2 = __commonJS({
       if (!agent || typeof agent.dispatch !== "function") {
         throw new InvalidArgumentError("Argument agent must implement Agent");
       }
-      Object.defineProperty(globalThis, globalDispatcher, {
-        value: agent,
-        writable: true,
-        enumerable: false,
-        configurable: false
-      });
+      try {
+        Object.defineProperty(globalThis, globalDispatcher, {
+          value: agent,
+          writable: true,
+          enumerable: false,
+          configurable: false
+        });
+      } catch (err) {
+        if (err instanceof TypeError) {
+          fallbackDispatcher = agent;
+          return;
+        }
+        throw err;
+      }
     }
     function getGlobalDispatcher() {
-      return globalThis[globalDispatcher];
+      return globalThis[globalDispatcher] ?? fallbackDispatcher;
     }
     module2.exports = {
       setGlobalDispatcher,
@@ -14235,8 +14399,9 @@ var require_fetch = __commonJS({
         }
       );
       response.body = { stream, source: null, length: null };
-      fetchParams.controller.onAborted = onAborted;
-      fetchParams.controller.on("terminated", onAborted);
+      if (!fetchParams.controller.resume) {
+        fetchParams.controller.on("terminated", onAborted);
+      }
       fetchParams.controller.resume = async () => {
         while (true) {
           let bytes;
@@ -14336,7 +14501,6 @@ var require_fetch = __commonJS({
                 headersList.append(bufferToLowerCasedHeaderName(rawHeaders[i]), rawHeaders[i + 1].toString("latin1"), true);
               }
               location = headersList.get("location", true);
-              this.body = new Readable({ read: resume });
               const decoders = [];
               const willFollow = location && request.redirect === "follow" && redirectStatusSet.has(status);
               if (request.method !== "HEAD" && request.method !== "CONNECT" && !nullBodyStatus.includes(status) && !willFollow) {
@@ -14344,7 +14508,7 @@ var require_fetch = __commonJS({
                 const codings = contentEncoding ? contentEncoding.toLowerCase().split(",") : [];
                 const maxContentEncodings = 5;
                 if (codings.length > maxContentEncodings) {
-                  reject(new Error(`too many content-encodings in response: ${codings.length}, maximum allowed is ${maxContentEncodings}`));
+                  this.abort(new Error(`too many content-encodings in response: ${codings.length}, maximum allowed is ${maxContentEncodings}`));
                   return true;
                 }
                 for (let i = codings.length - 1; i >= 0; --i) {
@@ -14374,6 +14538,7 @@ var require_fetch = __commonJS({
                   }
                 }
               }
+              this.body = new Readable({ read: resume });
               const onError = this.onError.bind(this);
               resolve({
                 status,
@@ -14398,9 +14563,6 @@ var require_fetch = __commonJS({
             onComplete() {
               if (this.abort) {
                 fetchParams.controller.off("terminated", this.abort);
-              }
-              if (fetchParams.controller.onAborted) {
-                fetchParams.controller.off("terminated", fetchParams.controller.onAborted);
               }
               fetchParams.controller.ended = true;
               this.body.push(null);
@@ -16782,7 +16944,7 @@ var require_util7 = __commonJS({
     "use strict";
     var { kReadyState, kController, kResponse, kBinaryType, kWebSocketURL } = require_symbols5();
     var { states, opcodes } = require_constants5();
-    var { ErrorEvent, createFastMessageEvent } = require_events();
+    var { ErrorEvent, CloseEvent, createFastMessageEvent } = require_events();
     var { isUtf8 } = require("node:buffer");
     var { collectASequenceOfCodePointsFast, removeHTTPWhitespace } = require_data_url();
     function isConnecting(ws) {
@@ -16874,10 +17036,20 @@ var require_util7 = __commonJS({
       if (response?.socket && !response.socket.destroyed) {
         response.socket.destroy();
       }
+      const wasConnecting = isConnecting(ws);
+      if (wasConnecting) {
+        ws[kReadyState] = states.CLOSED;
+      }
       if (reason) {
         fireEvent("error", ws, (type, init) => new ErrorEvent(type, init), {
           error: new Error(reason),
           message: reason
+        });
+      }
+      if (wasConnecting) {
+        fireEvent("close", ws, (type, init) => new CloseEvent(type, init), {
+          wasClean: false,
+          code: 1006
         });
       }
     }
@@ -17038,7 +17210,7 @@ var require_connection = __commonJS({
       kReceivedClose,
       kResponse
     } = require_symbols5();
-    var { fireEvent, failWebsocketConnection, isClosing, isClosed, isEstablished, parseExtensions } = require_util7();
+    var { fireEvent, failWebsocketConnection, isConnecting, isClosing, isClosed, isEstablished, parseExtensions } = require_util7();
     var { channels } = require_diagnostics();
     var { CloseEvent } = require_events();
     var { makeRequest } = require_request2();
@@ -17082,7 +17254,9 @@ var require_connection = __commonJS({
         dispatcher: options.dispatcher,
         processResponse(response) {
           if (response.type === "error" || response.status !== 101) {
-            failWebsocketConnection(ws, "Received network error or non-101 status code.");
+            if (isConnecting(ws)) {
+              failWebsocketConnection(ws, "Received network error or non-101 status code.");
+            }
             return;
           }
           if (protocols.length !== 0 && !response.headersList.get("Sec-WebSocket-Protocol")) {
@@ -17115,7 +17289,7 @@ var require_connection = __commonJS({
           const secProtocol = response.headersList.get("Sec-WebSocket-Protocol");
           if (secProtocol !== null) {
             const requestProtocols = getDecodeSplit("sec-websocket-protocol", request.headersList);
-            if (!requestProtocols.includes(secProtocol)) {
+            if (requestProtocols === null || !requestProtocols.includes(secProtocol)) {
               failWebsocketConnection(ws, "Protocol was not set in the opening handshake.");
               return;
             }
@@ -17263,6 +17437,7 @@ var require_permessage_deflate = __commonJS({
             if (this.#maxPayloadSize > 0 && this.#inflate[kLength] > this.#maxPayloadSize) {
               callback(new MessageSizeExceededError());
               this.#inflate.removeAllListeners();
+              this.#inflate.destroy();
               this.#inflate = null;
               return;
             }
@@ -17474,6 +17649,16 @@ var require_receiver = __commonJS({
             if (isControlFrame(this.#info.opcode)) {
               this.#loop = this.parseControlFrame(body);
               this.#state = parserStates.INFO;
+              const socket = this.ws[kResponse].socket;
+              if (this.#loop && socket.writableNeedDrain) {
+                this.#loop = false;
+                socket.once("drain", () => {
+                  if (this.destroyed) return;
+                  this.#loop = true;
+                  this.run(callback);
+                });
+                return;
+              }
             } else {
               if (!this.#info.compressed) {
                 if (!this.writeFragments(body)) {
@@ -18167,6 +18352,7 @@ var require_util8 = __commonJS({
 var require_eventsource_stream = __commonJS({
   "node_modules/undici/lib/web/eventsource/eventsource-stream.js"(exports2, module2) {
     "use strict";
+    var buffer = require("node:buffer");
     var { Transform } = require("node:stream");
     var { isASCIINumber, isValidLastEventId } = require_util8();
     var BOM = [239, 187, 191];
@@ -18174,6 +18360,49 @@ var require_eventsource_stream = __commonJS({
     var CR = 13;
     var COLON = 58;
     var SPACE = 32;
+    var defaultMaxEventSize = buffer.kStringMaxLength;
+    var DATA = Buffer.from("data");
+    var EVENT = Buffer.from("event");
+    var ID = Buffer.from("id");
+    var RETRY = Buffer.from("retry");
+    var minParserItems = 1024;
+    var maxParserItems = 131072;
+    var bytesPerParserItem = 128;
+    function isASCIINumberBytes(buffer2, start) {
+      if (start >= buffer2.length) {
+        return false;
+      }
+      for (let i = start; i < buffer2.length; i++) {
+        if (buffer2[i] < 48 || buffer2[i] > 57) {
+          return false;
+        }
+      }
+      return true;
+    }
+    function isValidLastEventIdBytes(buffer2, start) {
+      for (let i = start; i < buffer2.length; i++) {
+        if (buffer2[i] === 0) {
+          return false;
+        }
+      }
+      return true;
+    }
+    function isFieldName(line, length, field) {
+      if (length !== field.length) {
+        return false;
+      }
+      for (let i = 0; i < length; i++) {
+        if (line[i] !== field[i]) {
+          return false;
+        }
+      }
+      return true;
+    }
+    function createMaxEventSizeExceededError() {
+      const error2 = new Error("EventSource message size exceeded");
+      error2.aborted = false;
+      return error2;
+    }
     var EventSourceStream = class extends Transform {
       /**
        * @type {eventSourceSettings}
@@ -18193,10 +18422,20 @@ var require_eventsource_stream = __commonJS({
        */
       eventEndCheck = false;
       /**
-       * @type {Buffer}
+       * @type {Buffer[]}
        */
-      buffer = null;
+      chunks = [];
+      chunkIndex = 0;
       pos = 0;
+      lineChunkIndex = 0;
+      linePos = 0;
+      lineLength = 0;
+      eventSize = 0;
+      eventFieldSizes = { data: 0, event: 0, id: 0, retry: 0 };
+      dataLineCount = 0;
+      maxEventSize;
+      maxDataLines;
+      maxBufferedChunks;
       event = {
         data: void 0,
         event: void 0,
@@ -18205,6 +18444,7 @@ var require_eventsource_stream = __commonJS({
       };
       /**
        * @param {object} options
+       * @param {number} [options.maxEventSize]
        * @param {eventSourceSettings} options.eventSourceSettings
        * @param {Function} [options.push]
        */
@@ -18212,6 +18452,10 @@ var require_eventsource_stream = __commonJS({
         options.readableObjectMode = true;
         super(options);
         this.state = options.eventSourceSettings || {};
+        this.maxEventSize = options.maxEventSize ?? defaultMaxEventSize;
+        const parserItemLimit = this.maxEventSize > 0 ? Math.min(maxParserItems, Math.max(minParserItems, Math.floor(this.maxEventSize / bytesPerParserItem))) : 0;
+        this.maxDataLines = parserItemLimit;
+        this.maxBufferedChunks = parserItemLimit;
         if (options.push) {
           this.push = options.push;
         }
@@ -18227,63 +18471,34 @@ var require_eventsource_stream = __commonJS({
           callback();
           return;
         }
-        if (this.buffer) {
-          this.buffer = Buffer.concat([this.buffer, chunk]);
-        } else {
-          this.buffer = chunk;
+        if (this.maxEventSize > 0 && this.chunks.length >= this.maxBufferedChunks && chunk[0] !== LF && chunk[0] !== CR) {
+          callback(createMaxEventSizeExceededError());
+          return;
         }
+        this.chunks.push(chunk);
         if (this.checkBOM) {
-          switch (this.buffer.length) {
-            case 1:
-              if (this.buffer[0] === BOM[0]) {
-                callback();
-                return;
-              }
-              this.checkBOM = false;
-              callback();
-              return;
-            case 2:
-              if (this.buffer[0] === BOM[0] && this.buffer[1] === BOM[1]) {
-                callback();
-                return;
-              }
-              this.checkBOM = false;
-              break;
-            case 3:
-              if (this.buffer[0] === BOM[0] && this.buffer[1] === BOM[1] && this.buffer[2] === BOM[2]) {
-                this.buffer = Buffer.alloc(0);
-                this.checkBOM = false;
-                callback();
-                return;
-              }
-              this.checkBOM = false;
-              break;
-            default:
-              if (this.buffer[0] === BOM[0] && this.buffer[1] === BOM[1] && this.buffer[2] === BOM[2]) {
-                this.buffer = this.buffer.subarray(3);
-              }
-              this.checkBOM = false;
-              break;
+          if (this.handleBOM()) {
+            callback();
+            return;
           }
         }
-        while (this.pos < this.buffer.length) {
+        while (this.hasCurrentByte()) {
+          const byte = this.currentByte();
           if (this.eventEndCheck) {
             if (this.crlfCheck) {
-              if (this.buffer[this.pos] === LF) {
-                this.buffer = this.buffer.subarray(this.pos + 1);
-                this.pos = 0;
+              if (byte === LF) {
                 this.crlfCheck = false;
+                this.consumeCurrentByte();
                 continue;
               }
               this.crlfCheck = false;
             }
-            if (this.buffer[this.pos] === LF || this.buffer[this.pos] === CR) {
-              if (this.buffer[this.pos] === CR) {
+            if (byte === LF || byte === CR) {
+              if (byte === CR) {
                 this.crlfCheck = true;
               }
-              this.buffer = this.buffer.subarray(this.pos + 1);
-              this.pos = 0;
-              if (this.event.data !== void 0 || this.event.event || this.event.id || this.event.retry) {
+              this.consumeCurrentByte();
+              if (this.hasPendingEvent()) {
                 this.processEvent(this.event);
               }
               this.clearEvent();
@@ -18292,23 +18507,36 @@ var require_eventsource_stream = __commonJS({
             this.eventEndCheck = false;
             continue;
           }
-          if (this.buffer[this.pos] === LF || this.buffer[this.pos] === CR) {
-            if (this.buffer[this.pos] === CR) {
+          if (byte === LF || byte === CR) {
+            if (byte === CR) {
               this.crlfCheck = true;
             }
-            this.parseLine(this.buffer.subarray(0, this.pos), this.event);
-            this.buffer = this.buffer.subarray(this.pos + 1);
-            this.pos = 0;
+            try {
+              this.parseLine(this.readLine(), this.event);
+            } catch (error2) {
+              callback(error2);
+              return;
+            }
+            this.consumeCurrentByte();
             this.eventEndCheck = true;
             continue;
           }
-          this.pos++;
+          if (this.maxEventSize > 0 && ++this.lineLength > this.maxEventSize + 7) {
+            callback(createMaxEventSizeExceededError());
+            return;
+          }
+          this.advanceCursor();
         }
         callback();
       }
+      _destroy(error2, callback) {
+        this.chunks.length = 0;
+        this.clearEvent();
+        super._destroy(error2, callback);
+      }
       /**
        * @param {Buffer} line
-       * @param {EventStreamEvent} event
+       * @param {EventSourceStreamEvent} event
        */
       parseLine(line, event) {
         if (line.length === 0) {
@@ -18318,44 +18546,60 @@ var require_eventsource_stream = __commonJS({
         if (colonPosition === 0) {
           return;
         }
-        let field = "";
-        let value = "";
+        let fieldLength = line.length;
+        let valueStart = line.length;
         if (colonPosition !== -1) {
-          field = line.subarray(0, colonPosition).toString("utf8");
-          let valueStart = colonPosition + 1;
+          fieldLength = colonPosition;
+          valueStart = colonPosition + 1;
           if (line[valueStart] === SPACE) {
             ++valueStart;
           }
-          value = line.subarray(valueStart).toString("utf8");
-        } else {
-          field = line.toString("utf8");
-          value = "";
         }
-        switch (field) {
-          case "data":
-            if (event[field] === void 0) {
-              event[field] = value;
-            } else {
-              event[field] += `
+        if (isFieldName(line, fieldLength, DATA)) {
+          if (this.maxEventSize > 0 && this.dataLineCount >= this.maxDataLines) {
+            throw createMaxEventSizeExceededError();
+          }
+          const valueBytes = line.length - valueStart;
+          const dataSize = this.eventFieldSizes.data + (event.data === void 0 ? 0 : 1) + valueBytes;
+          this.setEventFieldSize("data", dataSize);
+          const value = line.toString("utf8", valueStart);
+          if (event.data === void 0) {
+            event.data = value;
+          } else {
+            event.data += `
 ${value}`;
-            }
-            break;
-          case "retry":
-            if (isASCIINumber(value)) {
-              event[field] = value;
-            }
-            break;
-          case "id":
-            if (isValidLastEventId(value)) {
-              event[field] = value;
-            }
-            break;
-          case "event":
-            if (value.length > 0) {
-              event[field] = value;
-            }
-            break;
+          }
+          this.dataLineCount++;
+          return;
         }
+        if (isFieldName(line, fieldLength, RETRY)) {
+          if (isASCIINumberBytes(line, valueStart)) {
+            this.setEventFieldSize("retry", line.length - valueStart);
+            event.retry = line.toString("utf8", valueStart);
+          }
+          return;
+        }
+        if (isFieldName(line, fieldLength, ID)) {
+          if (isValidLastEventIdBytes(line, valueStart)) {
+            this.setEventFieldSize("id", line.length - valueStart);
+            event.id = line.toString("utf8", valueStart);
+          }
+          return;
+        }
+        if (isFieldName(line, fieldLength, EVENT)) {
+          if (valueStart < line.length) {
+            this.setEventFieldSize("event", line.length - valueStart);
+            event.event = line.toString("utf8", valueStart);
+          }
+        }
+      }
+      setEventFieldSize(field, size) {
+        const eventSize = this.eventSize - this.eventFieldSizes[field] + size;
+        if (this.maxEventSize > 0 && eventSize > this.maxEventSize) {
+          throw createMaxEventSizeExceededError();
+        }
+        this.eventSize = eventSize;
+        this.eventFieldSizes[field] = size;
       }
       /**
        * @param {EventSourceStreamEvent} event
@@ -18379,12 +18623,128 @@ ${value}`;
         }
       }
       clearEvent() {
-        this.event = {
-          data: void 0,
-          event: void 0,
-          id: void 0,
-          retry: void 0
-        };
+        this.event.data = void 0;
+        this.event.event = void 0;
+        this.event.id = void 0;
+        this.event.retry = void 0;
+        this.eventSize = 0;
+        this.dataLineCount = 0;
+        this.eventFieldSizes.data = 0;
+        this.eventFieldSizes.event = 0;
+        this.eventFieldSizes.id = 0;
+        this.eventFieldSizes.retry = 0;
+      }
+      hasPendingEvent() {
+        return this.event.data !== void 0 || this.event.event !== void 0 || this.event.id !== void 0 || this.event.retry !== void 0;
+      }
+      hasCurrentByte() {
+        return this.chunkIndex < this.chunks.length && this.pos < this.chunks[this.chunkIndex].length;
+      }
+      currentByte() {
+        return this.chunks[this.chunkIndex][this.pos];
+      }
+      consumeCurrentByte() {
+        this.advanceCursor();
+        this.syncLineStartToCursor();
+      }
+      advanceCursor() {
+        this.pos++;
+        while (this.chunkIndex < this.chunks.length && this.pos >= this.chunks[this.chunkIndex].length) {
+          this.chunkIndex++;
+          this.pos = 0;
+        }
+      }
+      syncLineStartToCursor() {
+        this.lineChunkIndex = this.chunkIndex;
+        this.linePos = this.pos;
+        this.lineLength = 0;
+        this.dropConsumedChunks();
+      }
+      dropConsumedChunks() {
+        if (this.lineChunkIndex > 0) {
+          const consumed = this.lineChunkIndex;
+          this.chunks.splice(0, consumed);
+          this.lineChunkIndex = 0;
+          this.chunkIndex -= consumed;
+        }
+        if (this.chunkIndex === this.chunks.length) {
+          this.chunks.length = 0;
+          this.chunkIndex = 0;
+          this.pos = 0;
+          this.lineChunkIndex = 0;
+          this.linePos = 0;
+        }
+      }
+      readLine() {
+        if (this.lineChunkIndex === this.chunkIndex) {
+          return this.chunks[this.chunkIndex].subarray(this.linePos, this.pos);
+        }
+        const chunks = [];
+        let length = 0;
+        for (let i = this.lineChunkIndex; i <= this.chunkIndex; i++) {
+          const chunk = this.chunks[i];
+          const start = i === this.lineChunkIndex ? this.linePos : 0;
+          const end = i === this.chunkIndex ? this.pos : chunk.length;
+          const slice = chunk.subarray(start, end);
+          length += slice.length;
+          chunks.push(slice);
+        }
+        return Buffer.concat(chunks, length);
+      }
+      peekBufferedByte(offset) {
+        let chunkIndex = this.lineChunkIndex;
+        let pos = this.linePos;
+        while (chunkIndex < this.chunks.length) {
+          const chunk = this.chunks[chunkIndex];
+          const remaining = chunk.length - pos;
+          if (offset < remaining) {
+            return chunk[pos + offset];
+          }
+          offset -= remaining;
+          chunkIndex++;
+          pos = 0;
+        }
+      }
+      discardLeadingBytes(count) {
+        while (count > 0 && this.lineChunkIndex < this.chunks.length) {
+          const chunk = this.chunks[this.lineChunkIndex];
+          const remaining = chunk.length - this.linePos;
+          if (count < remaining) {
+            this.linePos += count;
+            count = 0;
+          } else {
+            count -= remaining;
+            this.lineChunkIndex++;
+            this.linePos = 0;
+          }
+        }
+        this.chunkIndex = this.lineChunkIndex;
+        this.pos = this.linePos;
+        this.dropConsumedChunks();
+      }
+      handleBOM() {
+        const first = this.peekBufferedByte(0);
+        const second = this.peekBufferedByte(1);
+        const third = this.peekBufferedByte(2);
+        if (second === void 0) {
+          if (first === BOM[0]) {
+            return true;
+          }
+          this.checkBOM = false;
+          return true;
+        }
+        if (third === void 0) {
+          if (first === BOM[0] && second === BOM[1]) {
+            return true;
+          }
+          this.checkBOM = false;
+          return false;
+        }
+        if (first === BOM[0] && second === BOM[1] && third === BOM[2]) {
+          this.discardLeadingBytes(3);
+        }
+        this.checkBOM = false;
+        return !this.hasCurrentByte();
       }
     };
     module2.exports = {
@@ -18408,6 +18768,7 @@ var require_eventsource = __commonJS({
     var { delay } = require_util8();
     var { kEnumerableProperty } = require_util();
     var { environmentSettingsObject } = require_util2();
+    var { getGlobalDispatcher } = require_global2();
     var experimentalWarned = false;
     var defaultReconnectionTime = 3e3;
     var CONNECTING = 0;
@@ -18548,6 +18909,7 @@ var require_eventsource = __commonJS({
           this.#state.origin = response.urlList[response.urlList.length - 1].origin;
           const eventSourceStream = new EventSourceStream({
             eventSourceSettings: this.#state,
+            maxEventSize: this.#dispatcher.eventSourceOptions?.maxEventSize,
             push: (event) => {
               this.dispatchEvent(createFastMessageEvent(
                 event.type,
@@ -18680,7 +19042,8 @@ var require_eventsource = __commonJS({
       {
         key: "dispatcher",
         // undici only
-        converter: webidl.converters.any
+        converter: webidl.converters.any,
+        defaultValue: () => getGlobalDispatcher()
       }
     ]);
     module2.exports = {
@@ -18836,7 +19199,8 @@ var require_undici = __commonJS({
 var index_exports = {};
 __export(index_exports, {
   actionEvaluate: () => actionEvaluate,
-  formatAnnotation: () => formatAnnotation
+  formatAnnotation: () => formatAnnotation,
+  publishBadge: () => publishBadge
 });
 module.exports = __toCommonJS(index_exports);
 
@@ -19338,6 +19702,8 @@ function info(message) {
 // src/action/index.ts
 var import_node_child_process = require("node:child_process");
 var import_node_fs2 = require("node:fs");
+var import_node_os = require("node:os");
+var import_node_path2 = require("node:path");
 
 // src/canonical-json.ts
 var import_node_crypto = require("node:crypto");
@@ -19418,7 +19784,7 @@ function loadConfig(fs3, root, filename = "agentsmd.config.json") {
           `rules.${id} must be "error", "warning", or "off"`
         );
       }
-      cfg.rules[id] = sev;
+      cfg.rules[id === "claude-unmanaged" ? "claude-ignores-agents" : id] = sev;
     }
   }
   if (obj["ignore"] !== void 0) {
@@ -19446,6 +19812,7 @@ function findRepoRoot(fs3, cwd) {
 }
 var SKIP_DIRS = /* @__PURE__ */ new Set([".git", "node_modules", "dist", ".agentsmd-tmp"]);
 var SKIP_ROOT_DIRS = /* @__PURE__ */ new Set(["fixtures", "coverage", "action-dist"]);
+var VENDORED = /(^|\/)\.?(agents|claude|codex|cursor|github|opencode)\/skills?\//;
 function buildInventory(fs3, root, cwdRel, configFile = "agentsmd.config.json") {
   const agentsFiles = [];
   const overrideFiles = [];
@@ -19455,6 +19822,7 @@ function buildInventory(fs3, root, cwdRel, configFile = "agentsmd.config.json") 
   const allFiles = [];
   walk(fs3, root, "", allFiles, config.ignore);
   for (const rel of allFiles) {
+    if (VENDORED.test(rel)) continue;
     const base = rel.split("/").pop() ?? rel;
     const dir = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
     if (base === "AGENTS.md") {
@@ -19487,12 +19855,14 @@ function buildInventory(fs3, root, cwdRel, configFile = "agentsmd.config.json") 
     overrideFiles,
     claude: at("CLAUDE.md"),
     claudeDot: at(".claude/CLAUDE.md"),
+    claudeLocal: at("CLAUDE.local.md"),
     gemini: at("GEMINI.md"),
     geminiSettings: at(".gemini/settings.json"),
     copilotInstructions: at(".github/copilot-instructions.md"),
     copilotPathInstructions,
     cursorRules,
     instructionFiles,
+    files: allFiles.sort(),
     config
   };
 }
@@ -19511,6 +19881,7 @@ function walk(fs3, root, dir, out, ignore) {
     if (fs3.listDir(join2(root, rel)) !== void 0) {
       if (SKIP_DIRS.has(name)) continue;
       if (dir === "" && SKIP_ROOT_DIRS.has(name)) continue;
+      if (fs3.isLink(join2(root, rel))) continue;
       walk(fs3, root, rel, out, ignore);
     } else {
       out.push(rel);
@@ -19519,6 +19890,38 @@ function walk(fs3, root, dir, out, ignore) {
 }
 function join2(root, rel) {
   return root === "" ? rel : `${root}/${rel}`;
+}
+
+// src/paths.ts
+function dirOf(rel) {
+  const i = rel.lastIndexOf("/");
+  return i === -1 ? "" : rel.slice(0, i);
+}
+function baseOf(rel) {
+  return rel.slice(rel.lastIndexOf("/") + 1);
+}
+function resolveRel(dir, target) {
+  const out = dir === "" ? [] : dir.split("/");
+  for (const part of target.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (out.length === 0) return void 0;
+      out.pop();
+    } else {
+      out.push(part);
+    }
+  }
+  return out.join("/");
+}
+function dirsDownTo(dir) {
+  const dirs = [""];
+  if (dir === "") return dirs;
+  const parts = dir.split("/");
+  for (let i = 1; i <= parts.length; i++) dirs.push(parts.slice(0, i).join("/"));
+  return dirs;
+}
+function inDir(dir, name) {
+  return dir === "" ? name : `${dir}/${name}`;
 }
 
 // src/rules/types.ts
@@ -19553,20 +19956,30 @@ var codexBudgetRule = {
   id: "codex-budget-overflow",
   defaultSeverity: "error",
   run(ctx) {
-    const chain = codexChain(ctx.fs, ctx.inv);
     const budget = ctx.inv.config.budgets.codexChainBytes;
-    if (chain.totalBytes <= budget) return [];
-    const file = chain.files[chain.files.length - 1] ?? "AGENTS.md";
-    return [
-      {
+    const starts = /* @__PURE__ */ new Set([
+      ctx.inv.cwdRel,
+      ...ctx.inv.agentsFiles.map((a) => dirOf(a.rel)),
+      ...ctx.inv.overrideFiles.map((f) => dirOf(f))
+    ]);
+    const findings = [];
+    const reported = [];
+    for (const start of [...starts].sort()) {
+      if (dirsDownTo(start).some((d) => reported.includes(d))) continue;
+      const chain = codexChain(ctx.fs, { ...ctx.inv, cwdRel: start });
+      if (chain.totalBytes <= budget) continue;
+      reported.push(start);
+      findings.push({
         ruleId: this.id,
-        severity: this.defaultSeverity,
-        file,
+        // Codex is normally started at the root; a subfolder start is rarer.
+        severity: start === ctx.inv.cwdRel || start === "" ? this.defaultSeverity : "warning",
+        file: chain.files[chain.files.length - 1] ?? "AGENTS.md",
         line: 1,
         message: `codex instruction chain is ${chain.totalBytes} bytes, over the ${budget}-byte budget; codex silently truncates the tail`,
         fixHint: "split instructions into nested AGENTS.md files or shrink the root file"
-      }
-    ];
+      });
+    }
+    return findings;
   }
 };
 
@@ -19643,28 +20056,48 @@ var claudeLengthRule = {
   }
 };
 
+// src/rules/commands.ts
+function codeCommands(text) {
+  const out = [];
+  for (const line of parseMarkdown(text).lines) {
+    if (line.kind === "comment") continue;
+    const chunks = line.kind === "fence" ? [line.text] : [...line.text.matchAll(/`([^`]+)`/g)].map((m) => m[1]);
+    for (const chunk of chunks) {
+      for (const part of chunk.replace(/(^|\s)#.*$/, "").split(/&&|\|\||;|\|/)) {
+        const words = part.trim().split(/\s+/).filter((w) => w !== "");
+        if (words[0] === "$") words.shift();
+        while (/^[A-Z_][A-Z0-9_]*=/.test(words[0] ?? "")) words.shift();
+        if (words.length > 1) out.push({ line: line.n, words });
+      }
+    }
+  }
+  return out;
+}
+
 // src/rules/dead-command.ts
-var NPM_RUN = /npm run ([\w:-]+)/g;
-var NPM_BARE = /npm (test|start)\b/g;
-var MAKE = /\bmake ([\w-]+)/g;
+var RUNNERS = /* @__PURE__ */ new Set(["npm", "pnpm", "yarn", "bun"]);
+var NAME = /^[\w][\w:.-]*[\w]$|^\w$/;
 function definedCommands(ctx) {
-  const npm = /* @__PURE__ */ new Set();
-  const make = /* @__PURE__ */ new Set();
-  const pkgText = ctx.fs.readUtf8(joinRel(ctx.inv.root, "package.json"));
-  if (pkgText !== void 0) {
-    try {
-      const pkg = JSON.parse(pkgText);
-      for (const k of Object.keys(pkg.scripts ?? {})) npm.add(k);
-    } catch {
+  const out = { scripts: /* @__PURE__ */ new Set(), targets: /* @__PURE__ */ new Set(), anyTarget: false };
+  for (const file of ctx.inv.files) {
+    const base = baseOf(file);
+    if (base === "package.json") {
+      try {
+        const pkg = JSON.parse(ctx.fs.readUtf8(joinRel(ctx.inv.root, file)) ?? "");
+        for (const k of Object.keys(pkg.scripts ?? {})) out.scripts.add(k);
+      } catch {
+      }
+    } else if (/^(GNUmakefile|[Mm]akefile)$|\.mk$/.test(base)) {
+      const text = ctx.fs.readUtf8(joinRel(ctx.inv.root, file)) ?? "";
+      for (const m of text.matchAll(/^([^\s#:=\t][^#:=\n]*):(?!=)/gm)) {
+        for (const target of m[1].trim().split(/\s+/)) {
+          if (target.includes("%") || target.includes("$")) out.anyTarget = true;
+          else out.targets.add(target);
+        }
+      }
     }
   }
-  const mkText = ctx.fs.readUtf8(joinRel(ctx.inv.root, "Makefile"));
-  if (mkText !== void 0) {
-    for (const m of mkText.matchAll(/^([\w-]+):/gm)) {
-      if (m[1] !== void 0) make.add(m[1]);
-    }
-  }
-  return { npm, make };
+  return out;
 }
 var deadCommandRule = {
   id: "dead-command",
@@ -19675,45 +20108,41 @@ var deadCommandRule = {
     for (const file of ctx.inv.instructionFiles) {
       const text = ctx.fs.readUtf8(joinRel(ctx.inv.root, file));
       if (text === void 0) continue;
-      for (const line of parseMarkdown(text).lines) {
-        if (line.kind === "comment") continue;
-        for (const m of line.text.matchAll(NPM_RUN)) {
-          const name = m[1];
-          if (!defined.npm.has(name)) {
-            findings.push({
-              ruleId: this.id,
-              severity: this.defaultSeverity,
-              file,
-              line: line.n,
-              message: `\`npm run ${name}\` referenced but not defined in package.json`,
-              fixHint: `add a "${name}" script or update the instruction`
-            });
+      for (const { line, words } of codeCommands(text)) {
+        const [bin, verb, script] = words;
+        const report = (message, fixHint) => {
+          findings.push({
+            ruleId: "dead-command",
+            severity: "error",
+            file,
+            line,
+            message,
+            fixHint
+          });
+        };
+        if (RUNNERS.has(bin) && verb === "run") {
+          if (script !== void 0 && NAME.test(script) && !defined.scripts.has(script)) {
+            report(
+              `\`${bin} run ${script}\` referenced but not defined in any package.json`,
+              `add a "${script}" script or update the instruction`
+            );
           }
-        }
-        for (const m of line.text.matchAll(NPM_BARE)) {
-          const name = m[1];
-          if (!defined.npm.has(name)) {
-            findings.push({
-              ruleId: this.id,
-              severity: this.defaultSeverity,
-              file,
-              line: line.n,
-              message: `\`npm ${name}\` referenced but no "${name}" script is defined`,
-              fixHint: `define "${name}" in package.json or use \`npm run <script>\``
-            });
+        } else if (bin === "npm" && (verb === "test" || verb === "start")) {
+          if (!defined.scripts.has(verb)) {
+            report(
+              `\`npm ${verb}\` referenced but no "${verb}" script is defined`,
+              `define "${verb}" in package.json or use \`npm run <script>\``
+            );
           }
-        }
-        for (const m of line.text.matchAll(MAKE)) {
-          const name = m[1];
-          if (!defined.make.has(name)) {
-            findings.push({
-              ruleId: this.id,
-              severity: this.defaultSeverity,
-              file,
-              line: line.n,
-              message: `\`make ${name}\` referenced but no such target exists`,
-              fixHint: `add a ${name}: target to the Makefile or update the instruction`
-            });
+        } else if (bin === "make" && !defined.anyTarget) {
+          const args = words.slice(1);
+          if (args.some((a) => /^(-C|-f|--directory|--file)/.test(a))) continue;
+          const target = args.find((a) => !a.startsWith("-") && !a.includes("="));
+          if (target !== void 0 && NAME.test(target) && !defined.targets.has(target)) {
+            report(
+              `\`make ${target}\` referenced but no such target exists`,
+              `add a ${target}: target to the Makefile or update the instruction`
+            );
           }
         }
       }
@@ -19724,40 +20153,117 @@ var deadCommandRule = {
 
 // src/rules/dead-path.ts
 var TOKEN = /`([^`]+)`/g;
-var CANDIDATE = /^\.?\/?[\w][\w\-./]*$/;
-var KNOWN_EXT = /\.(md|json|ya?ml|toml|ts|tsx|js|jsx|mjs|cjs|py|rs|go|java|rb|sh|sql|txt|lock|cfg|ini|env|html|css|scss)$/i;
-function looksLikePath(token) {
-  if (!CANDIDATE.test(token)) return false;
-  if (token.includes("://") || token.includes("*")) return false;
-  if (token.includes("/")) return true;
-  if (token.startsWith(".")) return true;
-  return KNOWN_EXT.test(token);
+var CANDIDATE = /^(?:\.{1,2}\/)*\.?\w[\w\-./]*$/;
+var LINE_SUFFIX = /(?::\d+)+$|#L\d+.*$/;
+var KNOWN_EXT = /[\w-]\.(md|mdx|mdc|json|ya?ml|toml|ts|tsx|js|jsx|mjs|cjs|py|rs|go|java|kt|rb|php|swift|c|h|cpp|sh|sql|txt|lock|cfg|ini|html|css|scss)$/i;
+var INSTRUCTION_NAMES = /* @__PURE__ */ new Set([
+  "AGENTS.md",
+  "AGENTS.override.md",
+  "CLAUDE.md",
+  "CLAUDE.local.md",
+  "GEMINI.md",
+  "SKILL.md"
+]);
+var NOT_A_PATH = /(^|\/)(next|node|vue|nuxt|three|d3|express|react)\.js$|^actions\/(checkout|cache|github-script|setup-|upload-artifact|download-artifact)/i;
+var MODULE_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".py", ".rs", ".go"];
+var SOURCE_DIRS = /* @__PURE__ */ new Set([
+  "src",
+  "lib",
+  "app",
+  "apps",
+  "packages",
+  "crates",
+  "test",
+  "tests",
+  "docs",
+  "scripts"
+]);
+var DOMAIN = /^[\w-]+(\.[\w-]+)*\.(com|io|org|dev|ai|net|app|co)$/i;
+var GENERATED = /* @__PURE__ */ new Set([
+  "node_modules",
+  "dist",
+  "build",
+  "out",
+  "target",
+  "coverage",
+  ".next",
+  ".venv",
+  "venv",
+  "__pycache__"
+]);
+var PLACEHOLDER = /^path\/to\/|(^|\/)((my|your|some|example)[-_.]|(foo|bar|baz|kebab-case|camelCase|PascalCase|snake_case)([-_.\/]|$))|\.\.\.|YYYY|XXX|NNN/;
+function readGitignore(ctx) {
+  const out = { names: [], extensions: [] };
+  const text = ctx.fs.readUtf8(joinRel(ctx.inv.root, ".gitignore")) ?? "";
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim().replace(/^(\*\*\/|\/)/, "").replace(/\/(\*\*)?$/, "");
+    if (line === "" || line.startsWith("#") || line.startsWith("!")) continue;
+    if (/^\*\.[\w.]+$/.test(line)) out.extensions.push(line.slice(1));
+    else if (!/[*?[]/.test(line)) out.names.push(line);
+  }
+  return out;
+}
+function isIgnored(rel, ignore) {
+  if (rel.split("/").some((s) => GENERATED.has(s))) return true;
+  if (baseOf(rel).startsWith(".env")) return true;
+  if (ignore.extensions.some((e) => rel.endsWith(e))) return true;
+  return ignore.names.some((n) => `/${rel}/`.includes(`/${n}/`));
+}
+function indexByName(files) {
+  const index = /* @__PURE__ */ new Map();
+  const seen = /* @__PURE__ */ new Set();
+  for (const file of files) {
+    for (let path = file; path !== "" && !seen.has(path); path = dirOf(path)) {
+      seen.add(path);
+      const name = baseOf(path);
+      const list = index.get(name);
+      if (list === void 0) index.set(name, [path]);
+      else list.push(path);
+    }
+  }
+  return index;
 }
 var deadPathRule = {
   id: "dead-path",
   defaultSeverity: "error",
   run(ctx) {
     const findings = [];
+    const ignore = readGitignore(ctx);
+    const index = indexByName(ctx.inv.files);
+    const exists2 = (rel) => rel !== void 0 && ctx.fs.exists(joinRel(ctx.inv.root, rel));
+    const existsSomewhere = (rel) => (index.get(baseOf(rel)) ?? []).some((p) => p === rel || p.endsWith(`/${rel}`));
     for (const file of ctx.inv.instructionFiles) {
       const text = ctx.fs.readUtf8(joinRel(ctx.inv.root, file));
       if (text === void 0) continue;
+      const here = dirOf(file);
       for (const line of parseMarkdown(text).lines) {
-        if (line.kind === "comment") continue;
-        TOKEN.lastIndex = 0;
+        if (line.kind === "comment" || line.kind === "fence") continue;
         for (const m of line.text.matchAll(TOKEN)) {
-          const token = m[1];
-          if (token === void 0 || !looksLikePath(token)) continue;
+          const token = m[1].replace(LINE_SUFFIX, "");
+          if (!CANDIDATE.test(token)) continue;
           const rel = token.replace(/\/+$/, "");
-          if (!ctx.fs.exists(joinRel(ctx.inv.root, rel))) {
-            findings.push({
-              ruleId: this.id,
-              severity: this.defaultSeverity,
-              file,
-              line: line.n,
-              message: `path \`${rel}\` referenced in instructions does not exist`,
-              fixHint: `remove or update the reference, or create ${rel}`
-            });
-          }
+          const plain = rel.replace(/^(\.{1,2}\/)+/, "");
+          const first = plain.split("/")[0];
+          const nested = plain.includes("/");
+          if (nested && DOMAIN.test(first)) continue;
+          if (!rel.includes("/") && (rel.startsWith(".") || INSTRUCTION_NAMES.has(rel))) continue;
+          if (rel.startsWith("../") && resolveRel(here, rel) === void 0) continue;
+          const evidence = KNOWN_EXT.test(baseOf(plain)) || rel !== plain || nested && (SOURCE_DIRS.has(first) || exists2(resolveRel(here, first)) || exists2(first));
+          if (!evidence || PLACEHOLDER.test(plain) || NOT_A_PATH.test(plain)) continue;
+          if (isIgnored(plain, ignore)) continue;
+          if (exists2(resolveRel(here, rel)) || exists2(resolveRel("", rel))) continue;
+          if (!rel.startsWith("../") && existsSomewhere(plain)) continue;
+          if (nested && MODULE_EXTENSIONS.some((e) => existsSomewhere(plain + e))) continue;
+          if (/\bif (it )?(exists|present)\b/i.test(line.text)) continue;
+          const weak = !rel.includes("/") || /generated|gitignored/i.test(line.text);
+          findings.push({
+            ruleId: this.id,
+            severity: weak ? "warning" : this.defaultSeverity,
+            file,
+            line: line.n,
+            message: `path \`${rel}\` referenced in instructions does not exist`,
+            fixHint: `remove or update the reference, or create ${rel}`
+          });
         }
       }
     }
@@ -19769,16 +20275,58 @@ var deadPathRule = {
 function runRules(ctx, rules) {
   const findings = [];
   for (const rule of rules) {
-    const sev = ctx.inv.config.rules[rule.id] ?? rule.defaultSeverity;
-    if (sev === "off") continue;
+    const configured = ctx.inv.config.rules[rule.id];
+    if (configured === "off") continue;
     for (const f of rule.run(ctx)) {
-      findings.push({ ...f, severity: sev });
+      findings.push({ ...f, severity: configured ?? f.severity });
     }
   }
   findings.sort(
     (a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line || (a.ruleId < b.ruleId ? -1 : 1)
   );
   return findings;
+}
+
+// src/imports.ts
+var IMPORT = /(?:^|[\s(])@([^\s`<>()]+)/g;
+var MAX_DEPTH = 4;
+function importsOf(fs3, root, rel) {
+  const text = fs3.readUtf8(joinRel(root, rel));
+  if (text === void 0) return [];
+  const out = [];
+  for (const line of parseMarkdown(text).lines) {
+    if (line.kind === "fence" || line.kind === "comment") continue;
+    for (const m of line.text.replace(/`[^`]*`/g, " ").matchAll(IMPORT)) {
+      const raw = m[1].replace(/[.,;:!?]+$/, "");
+      if (raw.startsWith("/") || raw.startsWith("~")) continue;
+      const target = resolveRel(dirOf(rel), raw);
+      if (target === void 0 || target === "" || out.includes(target)) continue;
+      if (fs3.readUtf8(joinRel(root, target)) !== void 0) out.push(target);
+    }
+  }
+  return out;
+}
+function importClosure(fs3, root, rel) {
+  const seen = [];
+  const visit = (file, depth) => {
+    if (depth >= MAX_DEPTH) return;
+    for (const next of importsOf(fs3, root, file)) {
+      if (next === rel || seen.includes(next)) continue;
+      seen.push(next);
+      visit(next, depth + 1);
+    }
+  };
+  visit(rel, 0);
+  return seen;
+}
+function isSameFile(fs3, root, a, b) {
+  if (a === b) return true;
+  const ra = fs3.realPath(joinRel(root, a));
+  return ra !== void 0 && ra === fs3.realPath(joinRel(root, b));
+}
+function pullsIn(fs3, root, from, target) {
+  if (fs3.readUtf8(joinRel(root, target)) === void 0) return false;
+  return [from, ...importClosure(fs3, root, from)].some((f) => isSameFile(fs3, root, f, target));
 }
 
 // src/targets/copilot.ts
@@ -19800,57 +20348,94 @@ function copilotCopyState(fs3, inv) {
 // src/targets/claude.ts
 var IMPORT_BEGIN = "<!-- agentsmd:begin:import -->";
 var IMPORT_END = "<!-- agentsmd:end:import -->";
-function claudeState(fs3, inv) {
-  const claude = fs3.exists(joinRel(inv.root, "CLAUDE.md")) ? "CLAUDE.md" : fs3.exists(joinRel(inv.root, ".claude/CLAUDE.md")) ? ".claude/CLAUDE.md" : void 0;
-  if (claude === void 0) return "absent";
-  const text = fs3.readUtf8(joinRel(inv.root, claude));
-  if (text === void 0) return "absent";
-  const begin = text.indexOf(IMPORT_BEGIN);
-  const end = text.indexOf(IMPORT_END);
-  if (begin === -1 || end === -1 || end < begin) return "unmanaged";
-  const block = text.slice(begin + IMPORT_BEGIN.length, end);
-  if (!block.split(/\r?\n/).some((l) => l.trim() === "@AGENTS.md")) {
-    return "managed-broken";
+var CLAUDE_NAMES = ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
+function claudeFilesIn(fs3, root, dir) {
+  return CLAUDE_NAMES.map((n) => inDir(dir, n)).filter(
+    (rel) => fs3.readUtf8(joinRel(root, rel)) !== void 0
+  );
+}
+function brokenStub(fs3, inv) {
+  for (const rel of claudeFilesIn(fs3, inv.root, "")) {
+    const text = fs3.readUtf8(joinRel(inv.root, rel)) ?? "";
+    const begin = text.indexOf(IMPORT_BEGIN);
+    const end = text.indexOf(IMPORT_END);
+    if (begin === -1 || end === -1 || end < begin) continue;
+    const block = text.slice(begin + IMPORT_BEGIN.length, end);
+    if (!block.split(/\r?\n/).some((l) => l.trim() === "@AGENTS.md")) return rel;
   }
-  return "managed-intact";
+  return void 0;
+}
+function claudeState(fs3, inv) {
+  if (brokenStub(fs3, inv) !== void 0) return "broken";
+  if (fs3.readUtf8(joinRel(inv.root, "AGENTS.md")) === void 0) return "no-agents";
+  const files = claudeFilesIn(fs3, inv.root, "");
+  if (files.length === 0) return "native";
+  return files.some((f) => pullsIn(fs3, inv.root, f, "AGENTS.md")) ? "wired" : "ignored";
+}
+function nestedAgentsDirs(inv) {
+  return inv.agentsFiles.map((a) => baseOf(a.rel) === "AGENTS.md" ? dirOf(a.rel) : "").filter((d) => d !== "" && baseOf(d) !== ".claude");
+}
+function warn(file, message, fixHint) {
+  return { ruleId: "claude-ignores-agents", severity: "warning", file, line: 1, message, fixHint };
 }
 function claudeFindings(fs3, inv) {
-  const claude = inv.claude ?? inv.claudeDot;
-  if (claude === void 0) return [];
+  const out = [];
+  const rootFiles = claudeFilesIn(fs3, inv.root, "");
   const state = claudeState(fs3, inv);
-  if (state === "managed-broken") {
-    return [
-      {
-        ruleId: "stub-broken",
-        severity: "error",
-        file: claude,
-        line: 1,
-        message: "managed CLAUDE.md stub is missing or edited the @AGENTS.md import",
-        fixHint: "run `agentsmd sync` to restore the import block"
-      }
-    ];
+  if (state === "broken") {
+    out.push({
+      ruleId: "stub-broken",
+      severity: "error",
+      file: brokenStub(fs3, inv),
+      line: 1,
+      message: "managed CLAUDE.md stub is missing or edited the @AGENTS.md import",
+      fixHint: "run `agentsmd sync` to restore the import block"
+    });
   }
-  if (state === "unmanaged") {
-    return [
-      {
-        ruleId: "claude-unmanaged",
-        severity: "warning",
-        file: claude,
-        line: 1,
-        message: "CLAUDE.md is not agentsmd-managed; Claude Code will not read AGENTS.md by itself",
-        fixHint: "run `agentsmd sync --adopt` to wrap it as a managed stub"
-      }
-    ];
+  if (state === "ignored") {
+    const file = rootFiles[0];
+    out.push(
+      warn(
+        file,
+        `Claude Code reads ${file} and never reads AGENTS.md, because nothing imports it`,
+        file === "CLAUDE.local.md" ? "run `agentsmd sync` to add a CLAUDE.md that imports AGENTS.md" : "add an `@AGENTS.md` line to it, or run `agentsmd sync --adopt`"
+      )
+    );
   }
-  return [];
+  const unread = [];
+  for (const dir of nestedAgentsDirs(inv)) {
+    const agents = inDir(dir, "AGENTS.md");
+    const own = claudeFilesIn(fs3, inv.root, dir);
+    if (own.length === 0) {
+      if (rootFiles.length > 0) unread.push(agents);
+    } else if (!own.some((f) => pullsIn(fs3, inv.root, f, agents))) {
+      out.push(
+        warn(
+          own[0],
+          `Claude Code reads this file and never reads ${agents}, because nothing imports it`,
+          "add an `@AGENTS.md` line to it"
+        )
+      );
+    }
+  }
+  if (unread.length > 0) {
+    const shown = unread.slice(0, 3).join(", ");
+    const more = unread.length > 3 ? ` and ${unread.length - 3} more` : "";
+    out.push(
+      warn(
+        rootFiles[0],
+        `Claude Code never reads ${unread.length} nested AGENTS.md file(s) because ${rootFiles[0]} exists: ${shown}${more}`,
+        "run `agentsmd sync` to add a one-line CLAUDE.md next to each"
+      )
+    );
+  }
+  return out;
 }
 var stubRule = {
   id: "stub-broken",
   defaultSeverity: "error",
   run(ctx) {
-    const out = claudeFindings(ctx.fs, ctx.inv).filter(
-      (f) => f.ruleId === "stub-broken"
-    );
+    const out = claudeFindings(ctx.fs, ctx.inv).filter((f) => f.ruleId === "stub-broken");
     if (copilotCopyState(ctx.fs, ctx.inv) === "managed-broken") {
       out.push({
         ruleId: this.id,
@@ -19864,40 +20449,61 @@ var stubRule = {
     return out;
   }
 };
-var claudeUnmanagedRule = {
-  id: "claude-unmanaged",
+var claudeIgnoresAgentsRule = {
+  id: "claude-ignores-agents",
   defaultSeverity: "warning",
   run(ctx) {
-    return claudeFindings(ctx.fs, ctx.inv).filter(
-      (f) => f.ruleId === "claude-unmanaged"
-    );
+    return claudeFindings(ctx.fs, ctx.inv).filter((f) => f.ruleId === "claude-ignores-agents");
   }
 };
 
+// src/jsonc.ts
+function stripJsonComments(text) {
+  return text.replace(
+    /("(?:\\.|[^"\\])*")|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+    (_match, str) => str ?? ""
+  );
+}
+
 // src/targets/gemini.ts
-function geminiState(fs3, inv) {
-  const gemini = fs3.exists(joinRel(inv.root, "GEMINI.md"));
-  const settings = fs3.exists(joinRel(inv.root, ".gemini/settings.json")) ? ".gemini/settings.json" : inv.geminiSettings;
-  if (!gemini && settings === void 0) return "absent";
-  if (settings === void 0) return "unwired";
-  const text = fs3.readUtf8(joinRel(inv.root, settings));
-  if (text === void 0) return "unwired";
+var GEMINI_SETTINGS = ".gemini/settings.json";
+function isObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function geminiSettings(fs3, root) {
+  const text = fs3.readUtf8(joinRel(root, GEMINI_SETTINGS));
+  if (text === void 0) return void 0;
+  const stripped = stripJsonComments(text);
+  const hasComments = stripped !== text;
   try {
-    const parsed = JSON.parse(text);
-    const fileName = parsed.context?.fileName;
-    const names = typeof fileName === "string" ? [fileName] : fileName;
-    return names !== void 0 && names.includes("AGENTS.md") ? "wired" : "unwired";
+    const data = JSON.parse(stripped);
+    return { data: isObject(data) ? data : void 0, hasComments };
   } catch {
-    return "unwired";
+    return { data: void 0, hasComments };
   }
 }
+function geminiFileNames(fs3, root) {
+  const context = geminiSettings(fs3, root)?.data?.["context"];
+  const name = isObject(context) ? context["fileName"] : void 0;
+  if (typeof name === "string") return [name];
+  if (Array.isArray(name)) return name.filter((n) => typeof n === "string");
+  return ["GEMINI.md"];
+}
+function geminiState(fs3, inv) {
+  const hasGemini = fs3.exists(joinRel(inv.root, "GEMINI.md"));
+  if (!hasGemini && geminiSettings(fs3, inv.root) === void 0) return "absent";
+  const names = geminiFileNames(fs3, inv.root);
+  if (names.includes("AGENTS.md")) return "wired";
+  return hasGemini && pullsIn(fs3, inv.root, "GEMINI.md", "AGENTS.md") ? "wired" : "unwired";
+}
 function geminiFindings(fs3, inv) {
+  if (fs3.readUtf8(joinRel(inv.root, "AGENTS.md")) === void 0) return [];
   if (geminiState(fs3, inv) !== "unwired") return [];
   return [
     {
       ruleId: "gemini-unwired",
       severity: "warning",
-      file: ".gemini/settings.json",
+      file: GEMINI_SETTINGS,
       line: 1,
       message: "Gemini CLI detected but context.fileName does not include AGENTS.md",
       fixHint: "run `agentsmd sync` to add AGENTS.md to context.fileName"
@@ -19915,7 +20521,7 @@ var geminiUnwiredRule = {
 // src/rules/sprawl.ts
 var THRESHOLD = 0.7;
 var CONTAINMENT_THRESHOLD = 0.8;
-var MIN_TOKENS = 20;
+var MIN_LINES = 3;
 function normalizeTokens(text) {
   const cleaned = text.toLowerCase().replace(/<!--.*?-->/gs, "").replace(/[`*_#\[\]()>-]/g, " ").replace(/\s+/g, " ").trim();
   return new Set(cleaned === "" ? [] : cleaned.split(" "));
@@ -19926,11 +20532,14 @@ function jaccard(a, b) {
   for (const t of a) if (b.has(t)) inter++;
   return inter / (a.size + b.size - inter);
 }
+function substantialLines(text) {
+  return text.split(/\r?\n/).map((l) => [...normalizeTokens(l)].join(" ")).filter((l) => l.length >= 20);
+}
 function containment(source, other) {
-  if (other.size === 0) return 0;
-  let inter = 0;
-  for (const t of other) if (source.has(t)) inter++;
-  return inter / other.size;
+  const lines = substantialLines(other);
+  if (lines.length < MIN_LINES) return 0;
+  const have = new Set(substantialLines(source));
+  return lines.filter((l) => have.has(l)).length / lines.length;
 }
 var sprawlRule = {
   id: "sprawl-duplicate",
@@ -19942,19 +20551,16 @@ var sprawlRule = {
     if (source === void 0) return [];
     const sourceTokens = normalizeTokens(source);
     const findings = [];
-    const claude = ctx.inv.claude ?? ctx.inv.claudeDot;
-    const claudeManaged = claude !== void 0 && (claudeState(ctx.fs, ctx.inv) === "managed-intact" || claudeState(ctx.fs, ctx.inv) === "managed-broken");
     for (const file of ctx.inv.instructionFiles) {
-      if (file === "AGENTS.md") continue;
-      if (claudeManaged && file === claude) continue;
+      if (baseOf(file) === "AGENTS.md") continue;
+      if (isSameFile(ctx.fs, ctx.inv.root, file, "AGENTS.md")) continue;
       const text = ctx.fs.readUtf8(joinRel(ctx.inv.root, file));
       if (text === void 0) continue;
       const first = (text.split(/\r?\n/)[0] ?? "").trim();
-      if (/^<!-- agentsmd:managed/.test(first)) continue;
-      if (claudeManaged && file === (ctx.inv.claudeDot ?? "CLAUDE.md")) continue;
+      if (/^<!-- agentsmd:managed/.test(first) || first === IMPORT_BEGIN) continue;
       const otherTokens = normalizeTokens(text);
       const sim = jaccard(sourceTokens, otherTokens);
-      const contained = otherTokens.size >= MIN_TOKENS ? containment(sourceTokens, otherTokens) : 0;
+      const contained = containment(source, text);
       if (sim >= THRESHOLD || contained >= CONTAINMENT_THRESHOLD) {
         const overlap = Math.max(sim, contained);
         findings.push({
@@ -20035,7 +20641,10 @@ var absolutePathRule = {
       ctx,
       this.id,
       "warning",
-      (t) => ABS_PATH_RE.exec(t)?.[0] ?? LINK_ABS_RE.exec(t)?.[0],
+      (t) => {
+        const hit = ABS_PATH_RE.exec(t)?.[0] ?? LINK_ABS_RE.exec(t)?.[0];
+        return hit?.includes("<") === true ? void 0 : hit;
+      },
       (hit) => `absolute path ${hit} breaks on other machines`,
       "use a repo-relative path like ./scripts/build.sh"
     );
@@ -20049,7 +20658,7 @@ var ACTIVE_RULES = [
   codexBudgetRule,
   claudeLengthRule,
   stubRule,
-  claudeUnmanagedRule,
+  claudeIgnoresAgentsRule,
   geminiUnwiredRule,
   sprawlRule,
   todoRotRule,
@@ -20073,7 +20682,7 @@ function contextFromCwd(fs3, cwd, configPath) {
 // src/score.ts
 var WIRING_RULES = /* @__PURE__ */ new Set([
   "stub-broken",
-  "claude-unmanaged",
+  "claude-ignores-agents",
   "gemini-unwired",
   "sprawl-duplicate"
 ]);
@@ -20148,6 +20757,20 @@ var RealFs = class {
       return void 0;
     }
   }
+  isLink(path) {
+    try {
+      return (0, import_node_fs.lstatSync)(path).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  }
+  realPath(path) {
+    try {
+      return (0, import_node_fs.realpathSync)(path);
+    } catch {
+      return void 0;
+    }
+  }
   writeUtf8(path, content) {
     (0, import_node_fs.mkdirSync)((0, import_node_path.dirname)(path), { recursive: true });
     (0, import_node_fs.writeFileSync)(path, content, "utf8");
@@ -20156,8 +20779,10 @@ var RealFs = class {
 
 // src/action/index.ts
 function formatAnnotation(f) {
-  const msg = `agentsmd ${f.ruleId}: ${f.message}`.replace(/\n/g, " ");
-  return `::${f.severity} file=${f.file},line=${f.line}::${msg}`;
+  const escapeData2 = (value) => value.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+  const file = escapeData2(f.file).replace(/:/g, "%3A").replace(/,/g, "%2C");
+  const msg = escapeData2(`agentsmd ${f.ruleId}: ${f.message} (fix: ${f.fixHint})`);
+  return `::${f.severity} file=${file},line=${f.line}::${msg}`;
 }
 function actionEvaluate(workspace, failOn, configPath) {
   let ctxOrErr;
@@ -20175,8 +20800,33 @@ function actionEvaluate(workspace, failOn, configPath) {
   const fail = failOn === "warning" ? findings.length > 0 : failOn === "error" ? findings.some((f) => f.severity === "error") : false;
   return { findings, score, fail, annotations };
 }
-function git(cmd) {
-  (0, import_node_child_process.execSync)(`git ${cmd}`, { stdio: "inherit" });
+function publishBadge(reportJson, repo) {
+  const dir = (0, import_node_fs2.mkdtempSync)((0, import_node_path2.join)((0, import_node_os.tmpdir)(), "agentsmd-badge-"));
+  const git = (cwd, ...args) => {
+    (0, import_node_child_process.execFileSync)("git", ["-C", cwd, ...args], { stdio: "inherit" });
+  };
+  const succeeds = (cwd, ...args) => (0, import_node_child_process.spawnSync)("git", ["-C", cwd, ...args], { stdio: "ignore" }).status === 0;
+  const exists2 = succeeds(repo, "ls-remote", "--exit-code", "--heads", "origin", "gh-pages");
+  if (exists2) {
+    git(repo, "fetch", "--depth=1", "origin", "gh-pages");
+    git(repo, "worktree", "add", "--detach", dir, "FETCH_HEAD");
+  } else {
+    git(repo, "worktree", "add", "--detach", dir);
+    git(dir, "checkout", "--orphan", "agentsmd-badge");
+    git(dir, "rm", "-rfq", "--ignore-unmatch", ".");
+  }
+  try {
+    (0, import_node_fs2.writeFileSync)((0, import_node_path2.join)(dir, "score.json"), reportJson);
+    git(dir, "add", "-f", "score.json");
+    if (!succeeds(dir, "diff", "--cached", "--quiet")) {
+      const bot = ["-c", "user.name=agentsmd-bot", "-c", "user.email=agentsmd@users.noreply.github.com"];
+      git(dir, ...bot, "commit", "-qm", "agentsmd: update score badge data");
+      git(dir, "push", "origin", "HEAD:refs/heads/gh-pages");
+    }
+  } finally {
+    git(repo, "worktree", "remove", "--force", dir);
+    if (!exists2) succeeds(repo, "branch", "-D", "agentsmd-badge");
+  }
 }
 function main() {
   const failOnRaw = getInput("fail-on") || "error";
@@ -20204,14 +20854,7 @@ function main() {
     const ref = process.env.GITHUB_REF ?? "";
     if (ref.endsWith("/main") || ref.endsWith("/master")) {
       try {
-        git(`config user.name agentsmd-bot`);
-        git(`config user.email agentsmd@users.noreply.github.com`);
-        git(`checkout --orphan gh-pages`);
-        git(`rm -rf --quiet .`);
-        (0, import_node_fs2.writeFileSync)("score.json", reportJson);
-        git(`add score.json`);
-        git(`commit -m "agentsmd: update score badge data"`);
-        git(`push origin gh-pages --force`);
+        publishBadge(reportJson, workspace);
       } catch (e) {
         warning(`badge-write failed: ${String(e)}`);
       }
@@ -20229,7 +20872,8 @@ main();
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   actionEvaluate,
-  formatAnnotation
+  formatAnnotation,
+  publishBadge
 });
 /*! Bundled license information:
 

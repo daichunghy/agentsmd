@@ -26,4 +26,5 @@ tests). Run it before considering any change complete.
 - Lint/score output must stay deterministic: no timestamps, no absolute
   paths, canonical JSON with sorted keys.
 - Conventional commits (`feat:`, `fix:`, `test:`, `chore:`, `docs:`).
-- Design authority: `docs/superpowers/specs/2026-08-22-agentsmd-mvp-design.md`.
+- Rules about what each agent loads need a link to the vendor's own docs or
+  source in the README.

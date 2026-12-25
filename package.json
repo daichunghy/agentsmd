@@ -1,12 +1,12 @@
 {
   "name": "@daichunghy/agentsmd",
-  "version": "0.1.0-alpha.4",
-  "description": "One source of truth for AI agent instructions — linted, wired, scored.",
+  "version": "0.2.0",
+  "description": "See which instruction files your coding agents read, and find the rot in AGENTS.md.",
   "license": "MIT",
   "author": "daichunghy",
   "publishConfig": {
     "access": "public",
-    "tag": "alpha"
+    "tag": "latest"
   },
   "repository": {
     "type": "git",
@@ -55,9 +55,9 @@
   ],
   "devDependencies": {
     "@actions/core": "^3.0.1",
-    "@types/node": "^26.0.0",
+    "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
     "typescript": "^5.9.3",
-    "vitest": "^4.1.11"
+    "vitest": "^5.1.2"
   }
 }

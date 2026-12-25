@@ -17,14 +17,22 @@ const finding: Finding = {
 describe("formatAnnotation", () => {
   it("renders a GitHub workflow command annotation", () => {
     expect(formatAnnotation(finding)).toBe(
-      "::error file=AGENTS.md,line=3::agentsmd dead-path: path `src/missing` referenced in instructions does not exist",
+      "::error file=AGENTS.md,line=3::agentsmd dead-path: path `src/missing` referenced in instructions does not exist (fix: remove or update the reference)",
     );
   });
 
-  it("flattens newlines in messages", () => {
+  it("escapes workflow command data and file properties without losing fix hints", () => {
     expect(
-      formatAnnotation({ ...finding, message: "line1\nline2", severity: "warning" }),
-    ).not.toContain("\nline2");
+      formatAnnotation({
+        ...finding,
+        file: "packages/ops,west:50%/AGENTS.md",
+        message: "line1\r\nline2, literal %0A",
+        fixHint: "update:\nretry",
+        severity: "warning",
+      }),
+    ).toBe(
+      "::warning file=packages/ops%2Cwest%3A50%25/AGENTS.md,line=3::agentsmd dead-path: line1%0D%0Aline2, literal %250A (fix: update:%0Aretry)",
+    );
   });
 });
 

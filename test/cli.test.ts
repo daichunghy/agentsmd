@@ -22,7 +22,7 @@ describe("cli", () => {
   it("prints root help listing commands, flags, and npx doctor", async () => {
     const { code, stdout } = await captureIo(() => runCli(["--help"]));
     expect(code).toBe(0);
-    expect(stdout).toContain("npx agentsmd doctor");
+    expect(stdout).toContain("npx @daichunghy/agentsmd doctor");
     for (const needle of [
       "init",
       "lint",

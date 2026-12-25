@@ -1,6 +1,6 @@
 # Support
 
-agentsmd is a public alpha. There is no SLA.
+agentsmd is an early project. There is no SLA.
 
 ## Bugs and unexpected output
 

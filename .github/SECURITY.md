@@ -10,7 +10,7 @@ Do not file a public issue for a security report.
 
 | Version | Supported |
 | --- | --- |
-| `0.1.0-alpha.x` | yes |
+| `0.2.x` | yes |
 | other | no |
 
 There is no stable release yet. Fixes land on `main` and in the next

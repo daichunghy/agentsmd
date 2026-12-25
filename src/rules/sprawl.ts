@@ -1,11 +1,13 @@
 import { joinRel, type Finding, type Rule } from "./types.js";
-import { claudeState } from "../targets/claude.js";
+import { isSameFile } from "../imports.js";
+import { baseOf } from "../paths.js";
+import { IMPORT_BEGIN } from "../targets/claude.js";
 
 const THRESHOLD = 0.7;
-/** Containment threshold: |A∩B| / |B| — catches files that copy a subset. */
+/** Catches files that copy a part of AGENTS.md. */
 const CONTAINMENT_THRESHOLD = 0.8;
-/** Minimum unique tokens before subset containment is meaningful. */
-const MIN_TOKENS = 20;
+/** Fewer copied lines than this is a quote, not a copy. */
+const MIN_LINES = 3;
 
 /** Normalize text for similarity: lowercase, strip md syntax, split tokens. */
 export function normalizeTokens(text: string): Set<string> {
@@ -25,12 +27,23 @@ function jaccard(a: Set<string>, b: Set<string>): number {
   return inter / (a.size + b.size - inter);
 }
 
-/** Share of `other`'s tokens already present in `source` (subset copy). */
-function containment(source: Set<string>, other: Set<string>): number {
-  if (other.size === 0) return 0;
-  let inter = 0;
-  for (const t of other) if (source.has(t)) inter++;
-  return inter / other.size;
+/** Lines long enough to be a sentence or a command of their own. */
+function substantialLines(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((l) => [...normalizeTokens(l)].join(" "))
+    .filter((l) => l.length >= 20);
+}
+
+/**
+ * Share of `other`'s lines copied from `source`. Whole lines, because any
+ * two documents in one language share most of their words.
+ */
+function containment(source: string, other: string): number {
+  const lines = substantialLines(other);
+  if (lines.length < MIN_LINES) return 0;
+  const have = new Set(substantialLines(source));
+  return lines.filter((l) => have.has(l)).length / lines.length;
 }
 
 /**
@@ -49,24 +62,18 @@ export const sprawlRule: Rule = {
     const sourceTokens = normalizeTokens(source);
     const findings: Finding[] = [];
 
-    const claude = ctx.inv.claude ?? ctx.inv.claudeDot;
-    const claudeManaged =
-      claude !== undefined &&
-      (claudeState(ctx.fs, ctx.inv) === "managed-intact" ||
-        claudeState(ctx.fs, ctx.inv) === "managed-broken");
-
     for (const file of ctx.inv.instructionFiles) {
-      if (file === "AGENTS.md") continue;
-      if (claudeManaged && file === claude) continue;
+      // Nested AGENTS.md files are a hierarchy, not copies.
+      if (baseOf(file) === "AGENTS.md") continue;
+      // A symlink to AGENTS.md is the same file, not a copy that can drift.
+      if (isSameFile(ctx.fs, ctx.inv.root, file, "AGENTS.md")) continue;
       const text = ctx.fs.readUtf8(joinRel(ctx.inv.root, file));
       if (text === undefined) continue;
       const first = (text.split(/\r?\n/)[0] ?? "").trim();
-      if (/^<!-- agentsmd:managed/.test(first)) continue;
-      if (claudeManaged && file === (ctx.inv.claudeDot ?? "CLAUDE.md")) continue;
+      if (/^<!-- agentsmd:managed/.test(first) || first === IMPORT_BEGIN) continue;
       const otherTokens = normalizeTokens(text);
       const sim = jaccard(sourceTokens, otherTokens);
-      const contained =
-        otherTokens.size >= MIN_TOKENS ? containment(sourceTokens, otherTokens) : 0;
+      const contained = containment(source, text);
       if (sim >= THRESHOLD || contained >= CONTAINMENT_THRESHOLD) {
         const overlap = Math.max(sim, contained);
         findings.push({

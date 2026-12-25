@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildInventory } from "../src/discovery.js";
 import { runRules } from "../src/rules/registry.js";
-import { claudeState, stubRule, claudeUnmanagedRule, IMPORT_BEGIN, IMPORT_END } from "../src/targets/claude.js";
+import { claudeState, stubRule, claudeIgnoresAgentsRule, IMPORT_BEGIN, IMPORT_END } from "../src/targets/claude.js";
 import { geminiState, geminiUnwiredRule } from "../src/targets/gemini.js";
 import { runDoctor } from "../src/wiring.js";
 import type { RuleContext } from "../src/rules/types.js";
@@ -16,28 +16,28 @@ function ctxFor(tree: Record<string, string>, cwdRel = ""): RuleContext {
 const STUB = [IMPORT_BEGIN, "@AGENTS.md", IMPORT_END].join("\n") + "\n";
 
 describe("claudeState", () => {
-  it("absent when no CLAUDE.md anywhere", () => {
-    expect(claudeState(ctxFor({ ".git/config": "", "AGENTS.md": "# g" }).fs, ctxFor({ ".git/config": "", "AGENTS.md": "# g" }).inv)).toBe("absent");
+  it("native when no CLAUDE.md anywhere", () => {
+    expect(claudeState(ctxFor({ ".git/config": "", "AGENTS.md": "# g" }).fs, ctxFor({ ".git/config": "", "AGENTS.md": "# g" }).inv)).toBe("native");
   });
-  it("managed-intact for pristine stub", () => {
+  it("wired for pristine stub", () => {
     const ctx = ctxFor({ ".git/config": "", "AGENTS.md": "# g", "CLAUDE.md": STUB });
-    expect(claudeState(ctx.fs, ctx.inv)).toBe("managed-intact");
-    expect(runRules(ctx, [stubRule, claudeUnmanagedRule])).toEqual([]);
+    expect(claudeState(ctx.fs, ctx.inv)).toBe("wired");
+    expect(runRules(ctx, [stubRule, claudeIgnoresAgentsRule])).toEqual([]);
   });
-  it("managed-broken when import line edited out", () => {
+  it("broken when import line edited out", () => {
     const broken = STUB.replace("@AGENTS.md", "@OLD.md");
     const ctx = ctxFor({ ".git/config": "", "AGENTS.md": "# g", "CLAUDE.md": broken });
-    expect(claudeState(ctx.fs, ctx.inv)).toBe("managed-broken");
-    const findings = runRules(ctx, [stubRule, claudeUnmanagedRule]);
+    expect(claudeState(ctx.fs, ctx.inv)).toBe("broken");
+    const findings = runRules(ctx, [stubRule, claudeIgnoresAgentsRule]);
     expect(findings).toHaveLength(1);
     expect(findings[0]).toMatchObject({ ruleId: "stub-broken", severity: "error", file: "CLAUDE.md" });
   });
-  it("unmanaged for hand-written CLAUDE.md", () => {
+  it("ignored for a hand-written CLAUDE.md without an import", () => {
     const ctx = ctxFor({ ".git/config": "", "AGENTS.md": "# g", "CLAUDE.md": "# my rules\n" });
-    expect(claudeState(ctx.fs, ctx.inv)).toBe("unmanaged");
-    const findings = runRules(ctx, [stubRule, claudeUnmanagedRule]);
+    expect(claudeState(ctx.fs, ctx.inv)).toBe("ignored");
+    const findings = runRules(ctx, [stubRule, claudeIgnoresAgentsRule]);
     expect(findings).toHaveLength(1);
-    expect(findings[0]).toMatchObject({ ruleId: "claude-unmanaged", severity: "warning" });
+    expect(findings[0]).toMatchObject({ ruleId: "claude-ignores-agents", severity: "warning" });
   });
 });
 
@@ -82,9 +82,9 @@ describe("runDoctor", () => {
     expect(a.summary).toBe(b.summary);
     expect(a.summary).toContain("codex: native");
     expect(a.summary).toContain("cursor: native AGENTS.md — present");
-    expect(a.summary).toContain("claude-code: unmanaged");
+    expect(a.summary).toContain("claude-code: ignores AGENTS.md");
     expect(a.summary).toContain("gemini-cli: absent");
-    expect(a.findings.map((f) => f.ruleId)).toEqual(["claude-unmanaged"]);
+    expect(a.findings.map((f) => f.ruleId)).toEqual(["claude-ignores-agents"]);
     expect(canonicalJson(a)).toBe(canonicalJson(b));
   });
 

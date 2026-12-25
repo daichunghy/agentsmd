@@ -27,7 +27,7 @@ describe("MCP Server JSON-RPC handler", () => {
       "/repo",
       (res) => { response = res; }
     );
-    expect(response.result.tools).toHaveLength(4);
+    expect(response.result.tools).toHaveLength(5);
     const toolNames = response.result.tools.map((t: any) => t.name);
     expect(toolNames).toContain("agentsmd_doctor");
     expect(toolNames).toContain("agentsmd_lint");

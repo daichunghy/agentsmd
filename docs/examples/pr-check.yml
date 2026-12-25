@@ -1,0 +1,26 @@
+# Copy to .github/workflows/agentsmd.yml in the consumer repository.
+# Pin an updated release or commit SHA to use newer annotation improvements.
+name: agentsmd PR check
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  instruction-health:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: agentsmd
+        uses: daichunghy/agentsmd@v0.1.0-alpha.4
+        with:
+          fail-on: error
+          badge-write: false
+      - name: Keep the score report even when lint fails
+        if: always() && steps.agentsmd.outputs.report != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: agentsmd-score
+          path: ${{ steps.agentsmd.outputs.report }}
+          if-no-files-found: error

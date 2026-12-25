@@ -1,5 +1,7 @@
-import type { FileReader } from "../fs-types.js";
 import type { RepoInventory } from "../discovery.js";
+import type { FileReader } from "../fs-types.js";
+import { pullsIn } from "../imports.js";
+import { baseOf, dirOf, inDir } from "../paths.js";
 import { joinRel, type Finding, type Rule } from "../rules/types.js";
 import { copilotCopyState } from "./copilot.js";
 
@@ -8,75 +10,123 @@ export const IMPORT_END = "<!-- agentsmd:end:import -->";
 export const CLAUDE_ONLY_BEGIN = "<!-- agentsmd:begin:claude-only -->";
 export const CLAUDE_ONLY_END = "<!-- agentsmd:end:claude-only -->";
 
-export type ClaudeState =
-  | "absent"
-  | "managed-intact"
-  | "managed-broken"
-  | "unmanaged";
-
 /**
- * Claude Code reads CLAUDE.md only. agentsmd keeps it as a managed stub
- * whose import block references @AGENTS.md; anything else is unmanaged
- * or broken.
+ * A directory holding any of these makes Claude Code read CLAUDE.md files
+ * only: AGENTS.md then reaches it through an `@import` or a symlink.
  */
-export function claudeState(fs: FileReader, inv: RepoInventory): ClaudeState {
-  const claude = fs.exists(joinRel(inv.root, "CLAUDE.md"))
-    ? "CLAUDE.md"
-    : fs.exists(joinRel(inv.root, ".claude/CLAUDE.md"))
-      ? ".claude/CLAUDE.md"
-      : undefined;
-  if (claude === undefined) return "absent";
-  const text = fs.readUtf8(joinRel(inv.root, claude));
-  if (text === undefined) return "absent";
-  const begin = text.indexOf(IMPORT_BEGIN);
-  const end = text.indexOf(IMPORT_END);
-  if (begin === -1 || end === -1 || end < begin) return "unmanaged";
-  const block = text.slice(begin + IMPORT_BEGIN.length, end);
-  if (!block.split(/\r?\n/).some((l) => l.trim() === "@AGENTS.md")) {
-    return "managed-broken";
+export const CLAUDE_NAMES = ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
+
+export function claudeFilesIn(fs: FileReader, root: string, dir: string): string[] {
+  return CLAUDE_NAMES.map((n) => inDir(dir, n)).filter(
+    (rel) => fs.readUtf8(joinRel(root, rel)) !== undefined,
+  );
+}
+
+export type ClaudeState =
+  /** No root AGENTS.md, so there is nothing to wire. */
+  | "no-agents"
+  /** No CLAUDE.md anywhere at the root: Claude Code reads AGENTS.md itself. */
+  | "native"
+  /** A Claude file imports or links AGENTS.md. */
+  | "wired"
+  /** A Claude file exists and AGENTS.md never reaches Claude Code. */
+  | "ignored"
+  /** An agentsmd stub whose import line was edited away. */
+  | "broken";
+
+/** The agentsmd-managed file with a damaged import block, if any. */
+export function brokenStub(fs: FileReader, inv: RepoInventory): string | undefined {
+  for (const rel of claudeFilesIn(fs, inv.root, "")) {
+    const text = fs.readUtf8(joinRel(inv.root, rel)) ?? "";
+    const begin = text.indexOf(IMPORT_BEGIN);
+    const end = text.indexOf(IMPORT_END);
+    if (begin === -1 || end === -1 || end < begin) continue;
+    const block = text.slice(begin + IMPORT_BEGIN.length, end);
+    if (!block.split(/\r?\n/).some((l) => l.trim() === "@AGENTS.md")) return rel;
   }
-  return "managed-intact";
+  return undefined;
+}
+
+export function claudeState(fs: FileReader, inv: RepoInventory): ClaudeState {
+  if (brokenStub(fs, inv) !== undefined) return "broken";
+  if (fs.readUtf8(joinRel(inv.root, "AGENTS.md")) === undefined) return "no-agents";
+  const files = claudeFilesIn(fs, inv.root, "");
+  if (files.length === 0) return "native";
+  return files.some((f) => pullsIn(fs, inv.root, f, "AGENTS.md")) ? "wired" : "ignored";
+}
+
+/** Directories below the root that have their own AGENTS.md. */
+export function nestedAgentsDirs(inv: RepoInventory): string[] {
+  return inv.agentsFiles
+    .map((a) => (baseOf(a.rel) === "AGENTS.md" ? dirOf(a.rel) : ""))
+    .filter((d) => d !== "" && baseOf(d) !== ".claude");
+}
+
+function warn(file: string, message: string, fixHint: string): Finding {
+  return { ruleId: "claude-ignores-agents", severity: "warning", file, line: 1, message, fixHint };
 }
 
 export function claudeFindings(fs: FileReader, inv: RepoInventory): Finding[] {
-  const claude = inv.claude ?? inv.claudeDot;
-  if (claude === undefined) return [];
+  const out: Finding[] = [];
+  const rootFiles = claudeFilesIn(fs, inv.root, "");
   const state = claudeState(fs, inv);
-  if (state === "managed-broken") {
-    return [
-      {
-        ruleId: "stub-broken",
-        severity: "error",
-        file: claude,
-        line: 1,
-        message: "managed CLAUDE.md stub is missing or edited the @AGENTS.md import",
-        fixHint: "run `agentsmd sync` to restore the import block",
-      },
-    ];
+  if (state === "broken") {
+    out.push({
+      ruleId: "stub-broken",
+      severity: "error",
+      file: brokenStub(fs, inv)!,
+      line: 1,
+      message: "managed CLAUDE.md stub is missing or edited the @AGENTS.md import",
+      fixHint: "run `agentsmd sync` to restore the import block",
+    });
   }
-  if (state === "unmanaged") {
-    return [
-      {
-        ruleId: "claude-unmanaged",
-        severity: "warning",
-        file: claude,
-        line: 1,
-        message:
-          "CLAUDE.md is not agentsmd-managed; Claude Code will not read AGENTS.md by itself",
-        fixHint: "run `agentsmd sync --adopt` to wrap it as a managed stub",
-      },
-    ];
+  if (state === "ignored") {
+    const file = rootFiles[0]!;
+    out.push(
+      warn(
+        file,
+        `Claude Code reads ${file} and never reads AGENTS.md, because nothing imports it`,
+        file === "CLAUDE.local.md"
+          ? "run `agentsmd sync` to add a CLAUDE.md that imports AGENTS.md"
+          : "add an `@AGENTS.md` line to it, or run `agentsmd sync --adopt`",
+      ),
+    );
   }
-  return [];
+  const unread: string[] = [];
+  for (const dir of nestedAgentsDirs(inv)) {
+    const agents = inDir(dir, "AGENTS.md");
+    const own = claudeFilesIn(fs, inv.root, dir);
+    if (own.length === 0) {
+      if (rootFiles.length > 0) unread.push(agents);
+    } else if (!own.some((f) => pullsIn(fs, inv.root, f, agents))) {
+      out.push(
+        warn(
+          own[0]!,
+          `Claude Code reads this file and never reads ${agents}, because nothing imports it`,
+          "add an `@AGENTS.md` line to it",
+        ),
+      );
+    }
+  }
+  if (unread.length > 0) {
+    const shown = unread.slice(0, 3).join(", ");
+    const more = unread.length > 3 ? ` and ${unread.length - 3} more` : "";
+    out.push(
+      warn(
+        rootFiles[0]!,
+        `Claude Code never reads ${unread.length} nested AGENTS.md file(s) because ${rootFiles[0]} exists: ${shown}${more}`,
+        "run `agentsmd sync` to add a one-line CLAUDE.md next to each",
+      ),
+    );
+  }
+  return out;
 }
 
 export const stubRule: Rule = {
   id: "stub-broken",
   defaultSeverity: "error",
   run(ctx) {
-    const out = claudeFindings(ctx.fs, ctx.inv).filter(
-      (f) => f.ruleId === "stub-broken",
-    );
+    const out = claudeFindings(ctx.fs, ctx.inv).filter((f) => f.ruleId === "stub-broken");
     if (copilotCopyState(ctx.fs, ctx.inv) === "managed-broken") {
       out.push({
         ruleId: this.id,
@@ -91,12 +141,10 @@ export const stubRule: Rule = {
   },
 };
 
-export const claudeUnmanagedRule: Rule = {
-  id: "claude-unmanaged",
+export const claudeIgnoresAgentsRule: Rule = {
+  id: "claude-ignores-agents",
   defaultSeverity: "warning",
   run(ctx) {
-    return claudeFindings(ctx.fs, ctx.inv).filter(
-      (f) => f.ruleId === "claude-unmanaged",
-    );
+    return claudeFindings(ctx.fs, ctx.inv).filter((f) => f.ruleId === "claude-ignores-agents");
   },
 };

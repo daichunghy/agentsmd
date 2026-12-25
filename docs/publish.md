@@ -1,32 +1,25 @@
-# How to publish agentsmd (simple)
+# How to publish
 
-The CLI is not on npm until you finish these steps once. After that,
-`npx @daichunghy/agentsmd doctor` works on any computer. (The unscoped name
-`agentsmd` is blocked by npm's name-similarity rule against the existing
-`agents-md` package, so the scoped name is the published form.)
+Releases publish from GitHub Actions with npm
+[trusted publishing](https://docs.npmjs.com/trusted-publishers), so there is no
+token to store.
 
-## 1. Create a free npm account
+## Once
 
-1. Open https://www.npmjs.com/signup
-2. Confirm the email.
+On npmjs.com open the `@daichunghy/agentsmd` package, then
+**Settings → Trusted publisher → GitHub Actions**:
 
-## 2. Create an access token
+| Field | Value |
+| --- | --- |
+| Organization or user | `daichunghy` |
+| Repository | `agentsmd` |
+| Workflow filename | `publish.yml` |
+| Allowed actions | `npm publish` |
 
-1. Open https://www.npmjs.com/settings/~/tokens
-2. Generate a **Granular Access Token** with permission to publish
-   `agentsmd`.
-3. Copy the token.
+## Each release
 
-## 3. Put the token on GitHub
-
-1. Open https://github.com/daichunghy/agentsmd/settings/secrets/actions
-2. **New repository secret**
-3. Name: `NPM_TOKEN`
-4. Value: paste the token
-5. Save
-
-## 4. Tell me (or run)
-
-After the secret exists, creating git tag `v0.1.0-alpha.3` publishes the
-package. Do not claim download counts until https://www.npmjs.com/package/agentsmd
-loads.
+1. Set the version in `package.json` and `src/version.ts`, update the
+   changelog, run `npm run verify`.
+2. Merge to `main`.
+3. Publish a GitHub release with a new tag `vX.Y.Z`. The tag starts the
+   publish workflow.

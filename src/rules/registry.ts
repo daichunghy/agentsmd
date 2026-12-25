@@ -8,10 +8,10 @@ import type { Finding, Rule, RuleContext } from "./types.js";
 export function runRules(ctx: RuleContext, rules: Rule[]): Finding[] {
   const findings: Finding[] = [];
   for (const rule of rules) {
-    const sev = ctx.inv.config.rules[rule.id] ?? rule.defaultSeverity;
-    if (sev === "off") continue;
+    const configured = ctx.inv.config.rules[rule.id];
+    if (configured === "off") continue;
     for (const f of rule.run(ctx)) {
-      findings.push({ ...f, severity: sev });
+      findings.push({ ...f, severity: configured ?? f.severity });
     }
   }
   findings.sort(

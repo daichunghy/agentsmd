@@ -29,12 +29,30 @@ export async function captureIo(
 export class MemFs implements WriteReader {
   private readonly files = new Map<string, string>();
 
-  constructor(files: Record<string, string> = {}) {
+  private readonly links: Map<string, string>;
+
+  /** `links` maps a symlink path to the path of the file it points at. */
+  constructor(files: Record<string, string> = {}, links: Record<string, string> = {}) {
+    this.links = new Map(Object.entries(links));
+    for (const k of this.links.keys()) this.files.set(k, "");
     for (const [k, v] of Object.entries(files)) this.files.set(this.norm(k), v);
   }
 
   writeUtf8(path: string, content: string): void {
-    this.files.set(this.norm(path), content);
+    this.files.set(this.follow(path), content);
+  }
+
+  private follow(p: string): string {
+    const n = this.norm(p);
+    return this.links.get(n) ?? n;
+  }
+
+  isLink(path: string): boolean {
+    return this.links.has(this.norm(path));
+  }
+
+  realPath(path: string): string | undefined {
+    return this.exists(path) ? this.follow(path) : undefined;
   }
 
   private norm(p: string): string {
@@ -42,7 +60,7 @@ export class MemFs implements WriteReader {
   }
 
   readUtf8(path: string): string | undefined {
-    return this.files.get(this.norm(path));
+    return this.files.get(this.follow(path));
   }
 
   readBytes(path: string): Uint8Array | undefined {

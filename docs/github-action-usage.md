@@ -39,13 +39,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: daichunghy/agentsmd@v0.1.0-alpha.4
+      - uses: daichunghy/agentsmd@v0.2.0
         with:
           fail-on: error
           badge-write: false
 ```
 
 Pin the tag or a commit SHA. There is no GitHub Marketplace listing.
+
+For a ready-to-copy PR-only workflow that retains the score even when the
+check fails, see [`docs/examples/pr-check.yml`](examples/pr-check.yml).
+The check covers nested `AGENTS.md` files, not only the root. A dead-path
+finding identifies the instruction file and line; newer Action revisions
+also include the same fix hint as the CLI. To test the improved annotations
+before a release, pin the commit containing that change instead of the
+existing alpha tag. The report upload must run even after a failed check.
 
 ### Custom config file
 
@@ -60,7 +68,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: daichunghy/agentsmd@v0.1.0-alpha.4
+      - uses: daichunghy/agentsmd@v0.2.0
         with:
           fail-on: error
           config: .github/agentsmd.strict.json
@@ -80,9 +88,10 @@ you intend this repo to self-score on a schedule.
 
 ## Badge (optional)
 
-With `badge-write: true` on the default branch, the Action force-pushes
-`score.json` to `gh-pages`. Point shields.io at that file as an endpoint
-badge. The Action needs `contents: write` for that job only.
+With `badge-write: true` on the default branch, the Action commits
+`score.json` to `gh-pages`, keeping whatever else is on that branch. Point
+shields.io at that file as an endpoint badge. The job needs
+`contents: write`.
 
 ## Local equivalent
 
@@ -91,6 +100,3 @@ npx @daichunghy/agentsmd doctor
 npx @daichunghy/agentsmd lint --json
 npx @daichunghy/agentsmd score --json
 ```
-
-`npx` resolves the published `0.1.0-alpha.4` package. From a clone,
-`npm run build` then `node dist/main.js` is the local equivalent.
