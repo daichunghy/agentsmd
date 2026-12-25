@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Nested `AGENTS.md` files are no longer "duplicates" of the root one
 
 ### Changed
+- Action annotations include the fix hint and escape file names and messages
+  correctly (#40)
 - Claude Code reads `AGENTS.md` by itself since v2.1.277: `sync` no longer
   creates a `CLAUDE.md` when there is none
 - `claude-unmanaged` is now `claude-ignores-agents`; the old name still works in
