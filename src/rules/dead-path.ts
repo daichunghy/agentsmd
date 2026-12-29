@@ -93,8 +93,20 @@ export const deadPathRule: Rule = {
       const text = ctx.fs.readUtf8(joinRel(ctx.inv.root, file));
       if (text === undefined) continue;
       const here = dirOf(file);
-      for (const line of parseMarkdown(text).lines) {
+      const lines = parseMarkdown(text).lines;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i]!;
         if (line.kind === "comment" || line.kind === "fence") continue;
+        const prevLine = lines[i - 1];
+        const nextLine = lines[i + 1];
+        const prevText =
+          prevLine && prevLine.kind !== "comment" && prevLine.kind !== "fence"
+            ? prevLine.text
+            : "";
+        const nextText =
+          nextLine && nextLine.kind !== "comment" && nextLine.kind !== "fence"
+            ? nextLine.text
+            : "";
         for (const m of line.text.matchAll(TOKEN)) {
           const token = m[1]!.replace(LINE_SUFFIX, "");
           if (!CANDIDATE.test(token)) continue;
@@ -118,6 +130,17 @@ export const deadPathRule: Rule = {
           if (!rel.startsWith("../") && existsSomewhere(plain)) continue;
           if (nested && MODULE_EXTENSIONS.some((e) => existsSomewhere(plain + e))) continue;
           if (/\bif (it )?(exists|present)\b/i.test(line.text)) continue;
+          const after = `${line.text.slice((m.index ?? 0) + m[0].length)} ${nextText}`.trimStart();
+          const before = `${prevText} ${line.text.slice(0, m.index ?? 0)}`;
+          if (
+            !KNOWN_EXT.test(baseOf(plain)) &&
+            rel === plain &&
+            !token.endsWith("/") &&
+            (/^(?:[\w-]+\s+){0,2}branch(?:es)?\b/i.test(after) ||
+              /\bbranch(?:es)?\s+(?:is|are|named|called)\b[^.!;]*$/i.test(before))
+          ) {
+            continue;
+          }
           // A bare name may describe an output or a naming scheme, and a
           // generated file is absent from a clean checkout.
           const weak = !rel.includes("/") || /generated|gitignored/i.test(line.text);
