@@ -125,4 +125,20 @@ describe("idempotency", () => {
     expect(second.changed).toEqual([]);
     expect(second.adoptHint).toBeUndefined();
   });
+
+  it("adopts .claude/CLAUDE.md with @../AGENTS.md and keeps it wired", () => {
+    const { fs, inv } = make({
+      ".git/config": "",
+      "AGENTS.md": "# g\n",
+      ".claude/CLAUDE.md": "Read AGENTS.md first.\n",
+    });
+    const first = runSync(fs, inv, { adopt: true, copilotCopy: false });
+    expect(first.changed).toEqual([".claude/CLAUDE.md"]);
+    const content = fs.readUtf8(".claude/CLAUDE.md") ?? "";
+    expect(content).toContain("@../AGENTS.md");
+    expect(content).not.toContain("@AGENTS.md");
+    expect(content).toContain("Read AGENTS.md first.");
+    const second = runSync(fs, inv, { adopt: true, copilotCopy: false });
+    expect(second.changed).toEqual([]);
+  });
 });

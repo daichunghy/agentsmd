@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- `claude-ignores-agents`, `stub-broken`, and `sync --adopt` now use
+  `@../AGENTS.md` (instead of `@AGENTS.md`) for `.claude/CLAUDE.md`, matching
+  how Claude Code resolves `@import` paths relative to the importing file.
 - `dead-path` no longer reports extensionless git branch names such as
   `` `test/patchgate-shadow-smoke` `` when described as a branch (including
   across wrapped lines). Real missing files, `./` paths, and trailing-slash
