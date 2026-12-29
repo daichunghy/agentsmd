@@ -34,6 +34,11 @@ export type ClaudeState =
   /** An agentsmd stub whose import line was edited away. */
   | "broken";
 
+/** Relative import line that reaches the sibling AGENTS.md from a Claude file. */
+export function importLineFor(claudeFile: string): string {
+  return baseOf(dirOf(claudeFile)) === ".claude" ? "@../AGENTS.md" : "@AGENTS.md";
+}
+
 /** The agentsmd-managed file with a damaged import block, if any. */
 export function brokenStub(fs: FileReader, inv: RepoInventory): string | undefined {
   for (const rel of claudeFilesIn(fs, inv.root, "")) {
@@ -42,7 +47,8 @@ export function brokenStub(fs: FileReader, inv: RepoInventory): string | undefin
     const end = text.indexOf(IMPORT_END);
     if (begin === -1 || end === -1 || end < begin) continue;
     const block = text.slice(begin + IMPORT_BEGIN.length, end);
-    if (!block.split(/\r?\n/).some((l) => l.trim() === "@AGENTS.md")) return rel;
+    const expected = importLineFor(rel);
+    if (!block.split(/\r?\n/).some((l) => l.trim() === expected)) return rel;
   }
   return undefined;
 }
@@ -71,12 +77,13 @@ export function claudeFindings(fs: FileReader, inv: RepoInventory): Finding[] {
   const rootFiles = claudeFilesIn(fs, inv.root, "");
   const state = claudeState(fs, inv);
   if (state === "broken") {
+    const file = brokenStub(fs, inv)!;
     out.push({
       ruleId: "stub-broken",
       severity: "error",
-      file: brokenStub(fs, inv)!,
+      file,
       line: 1,
-      message: "managed CLAUDE.md stub is missing or edited the @AGENTS.md import",
+      message: `managed ${file} stub is missing or edited the ${importLineFor(file)} import`,
       fixHint: "run `agentsmd sync` to restore the import block",
     });
   }
@@ -88,7 +95,7 @@ export function claudeFindings(fs: FileReader, inv: RepoInventory): Finding[] {
         `Claude Code reads ${file} and never reads AGENTS.md, because nothing imports it`,
         file === "CLAUDE.local.md"
           ? "run `agentsmd sync` to add a CLAUDE.md that imports AGENTS.md"
-          : "add an `@AGENTS.md` line to it, or run `agentsmd sync --adopt`",
+          : `add an \`${importLineFor(file)}\` line to it, or run \`agentsmd sync --adopt\``,
       ),
     );
   }
@@ -99,11 +106,12 @@ export function claudeFindings(fs: FileReader, inv: RepoInventory): Finding[] {
     if (own.length === 0) {
       if (rootFiles.length > 0) unread.push(agents);
     } else if (!own.some((f) => pullsIn(fs, inv.root, f, agents))) {
+      const file = own[0]!;
       out.push(
         warn(
-          own[0]!,
+          file,
           `Claude Code reads this file and never reads ${agents}, because nothing imports it`,
-          "add an `@AGENTS.md` line to it",
+          `add an \`${importLineFor(file)}\` line to it`,
         ),
       );
     }

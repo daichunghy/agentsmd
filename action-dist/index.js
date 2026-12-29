@@ -20365,6 +20365,9 @@ function claudeFilesIn(fs3, root, dir) {
     (rel) => fs3.readUtf8(joinRel(root, rel)) !== void 0
   );
 }
+function importLineFor(claudeFile) {
+  return baseOf(dirOf(claudeFile)) === ".claude" ? "@../AGENTS.md" : "@AGENTS.md";
+}
 function brokenStub(fs3, inv) {
   for (const rel of claudeFilesIn(fs3, inv.root, "")) {
     const text = fs3.readUtf8(joinRel(inv.root, rel)) ?? "";
@@ -20372,7 +20375,8 @@ function brokenStub(fs3, inv) {
     const end = text.indexOf(IMPORT_END);
     if (begin === -1 || end === -1 || end < begin) continue;
     const block = text.slice(begin + IMPORT_BEGIN.length, end);
-    if (!block.split(/\r?\n/).some((l) => l.trim() === "@AGENTS.md")) return rel;
+    const expected = importLineFor(rel);
+    if (!block.split(/\r?\n/).some((l) => l.trim() === expected)) return rel;
   }
   return void 0;
 }
@@ -20394,12 +20398,13 @@ function claudeFindings(fs3, inv) {
   const rootFiles = claudeFilesIn(fs3, inv.root, "");
   const state = claudeState(fs3, inv);
   if (state === "broken") {
+    const file = brokenStub(fs3, inv);
     out.push({
       ruleId: "stub-broken",
       severity: "error",
-      file: brokenStub(fs3, inv),
+      file,
       line: 1,
-      message: "managed CLAUDE.md stub is missing or edited the @AGENTS.md import",
+      message: `managed ${file} stub is missing or edited the ${importLineFor(file)} import`,
       fixHint: "run `agentsmd sync` to restore the import block"
     });
   }
@@ -20409,7 +20414,7 @@ function claudeFindings(fs3, inv) {
       warn(
         file,
         `Claude Code reads ${file} and never reads AGENTS.md, because nothing imports it`,
-        file === "CLAUDE.local.md" ? "run `agentsmd sync` to add a CLAUDE.md that imports AGENTS.md" : "add an `@AGENTS.md` line to it, or run `agentsmd sync --adopt`"
+        file === "CLAUDE.local.md" ? "run `agentsmd sync` to add a CLAUDE.md that imports AGENTS.md" : `add an \`${importLineFor(file)}\` line to it, or run \`agentsmd sync --adopt\``
       )
     );
   }
@@ -20420,11 +20425,12 @@ function claudeFindings(fs3, inv) {
     if (own.length === 0) {
       if (rootFiles.length > 0) unread.push(agents);
     } else if (!own.some((f) => pullsIn(fs3, inv.root, f, agents))) {
+      const file = own[0];
       out.push(
         warn(
-          own[0],
+          file,
           `Claude Code reads this file and never reads ${agents}, because nothing imports it`,
-          "add an `@AGENTS.md` line to it"
+          `add an \`${importLineFor(file)}\` line to it`
         )
       );
     }

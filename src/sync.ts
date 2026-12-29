@@ -12,6 +12,7 @@ import {
   brokenStub,
   claudeFilesIn,
   claudeState,
+  importLineFor,
   nestedAgentsDirs,
 } from "./targets/claude.js";
 import { copilotCopyState } from "./targets/copilot.js";
@@ -35,11 +36,14 @@ export interface SyncResult {
 export const ADOPT_HINT =
   "agentsmd: unmanaged CLAUDE.md left unchanged; run sync --adopt to wrap existing content";
 
-const IMPORT_BLOCK = `${IMPORT_BEGIN}\n@AGENTS.md\n${IMPORT_END}\n`;
+function importBlock(rel: string): string {
+  return `${IMPORT_BEGIN}\n${importLineFor(rel)}\n${IMPORT_END}\n`;
+}
 
-function buildStub(claudeOnly: string | undefined): string {
-  if (claudeOnly === undefined) return IMPORT_BLOCK;
-  return `${IMPORT_BLOCK}\n${CLAUDE_ONLY_BEGIN}\n${claudeOnly}${CLAUDE_ONLY_END}\n`;
+function buildStub(rel: string, claudeOnly: string | undefined): string {
+  const block = importBlock(rel);
+  if (claudeOnly === undefined) return block;
+  return `${block}\n${CLAUDE_ONLY_BEGIN}\n${claudeOnly}${CLAUDE_ONLY_END}\n`;
 }
 
 function extractClaudeOnly(text: string): string | undefined {
@@ -87,7 +91,7 @@ function adoptOrHint(
     return;
   }
   const body = ensureTrailingNewline(fs.readUtf8(joinRel(inv.root, rel)) ?? "");
-  write(fs, inv, rel, buildStub(body), out);
+  write(fs, inv, rel, buildStub(rel, body), out);
 }
 
 /** The file in `dir` that sync may wrap: CLAUDE.local.md is personal, never wrapped. */
@@ -101,12 +105,12 @@ function syncClaude(fs: WriteReader, inv: RepoInventory, opts: SyncOptions, out:
   if (state === "broken") {
     const rel = brokenStub(fs, inv)!;
     const only = extractClaudeOnly(fs.readUtf8(joinRel(inv.root, rel)) ?? "");
-    write(fs, inv, rel, buildStub(only === undefined ? undefined : ensureTrailingNewline(only)), out);
+    write(fs, inv, rel, buildStub(rel, only === undefined ? undefined : ensureTrailingNewline(only)), out);
   } else if (state === "native" && opts.claudeStub === true) {
-    write(fs, inv, "CLAUDE.md", IMPORT_BLOCK, out);
+    write(fs, inv, "CLAUDE.md", importBlock("CLAUDE.md"), out);
   } else if (state === "ignored") {
     const shared = sharedClaudeFile(rootFiles);
-    if (shared === undefined) write(fs, inv, "CLAUDE.md", IMPORT_BLOCK, out);
+    if (shared === undefined) write(fs, inv, "CLAUDE.md", importBlock("CLAUDE.md"), out);
     else adoptOrHint(fs, inv, shared, opts.adopt, out);
   }
   // Once a root Claude file exists, nested AGENTS.md files need their own.
@@ -116,7 +120,8 @@ function syncClaude(fs: WriteReader, inv: RepoInventory, opts: SyncOptions, out:
     const agents = inDir(dir, "AGENTS.md");
     if (own.some((f) => pullsIn(fs, inv.root, f, agents))) continue;
     const shared = sharedClaudeFile(own);
-    if (shared === undefined) write(fs, inv, inDir(dir, "CLAUDE.md"), IMPORT_BLOCK, out);
+    const target = inDir(dir, "CLAUDE.md");
+    if (shared === undefined) write(fs, inv, target, importBlock(target), out);
     else adoptOrHint(fs, inv, shared, opts.adopt, out);
   }
 }
