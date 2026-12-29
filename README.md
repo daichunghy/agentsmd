@@ -39,8 +39,8 @@ Cursor
   reads  api/AGENTS.md
 ```
 
-No dependencies, no network, no AI calls. Node 18 or later, inside a git
-repository.
+No dependencies, no network, no AI calls. Requires Node.js 18+ for the packaged
+CLI (or Node.js 22.12+ for source development), inside a git repository.
 
 ## Commands
 
