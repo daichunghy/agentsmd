@@ -51,6 +51,28 @@ describe("dead-path", () => {
     });
     expect(runRules(ctx, [deadPathRule])).toEqual([]);
   });
+
+  it("ignores extensionless git branch names while keeping real missing paths", () => {
+    const ctx = ctxFor({
+      ".git/config": "",
+      "AGENTS.md": [
+        "The remaining",
+        "branches are `main`, the stale `test/patchgate-shadow-smoke`",
+        "draft branch.",
+        "Update `test/missing.test.ts` on this branch.",
+        "Edit `./test/missing` before pushing.",
+        "Open `test/missing-dir/` on the branch.",
+        "Earlier note: the branch is `main`. Edit `test/real-missing` next.",
+      ].join("\n"),
+    });
+    const flagged = runRules(ctx, [deadPathRule]).map((f) => f.message);
+    expect(flagged).toEqual([
+      "path `test/missing.test.ts` referenced in instructions does not exist",
+      "path `./test/missing` referenced in instructions does not exist",
+      "path `test/missing-dir` referenced in instructions does not exist",
+      "path `test/real-missing` referenced in instructions does not exist",
+    ]);
+  });
 });
 
 describe("dead-command", () => {
