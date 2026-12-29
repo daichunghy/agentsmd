@@ -80,7 +80,7 @@ export async function runMcpServer(fs: FileReader = new RealFs(), cwd: string = 
     process.stdout.write(JSON.stringify(res) + "\n");
   };
 
-  rl.on("line", (line) => {
+  rl.on("line", (line: string) => {
     const trimmed = line.trim();
     if (!trimmed) return;
     try {
