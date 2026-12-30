@@ -4,17 +4,26 @@ import { joinRel, type Finding, type Rule, type RuleContext } from "./types.js";
 
 const RUNNERS = new Set(["npm", "pnpm", "yarn", "bun"]);
 const NAME = /^[\w][\w:.-]*[\w]$|^\w$/;
+const JUST_VERBS = new Set([
+  "choose", "completions", "dump", "edit", "evaluate", "fmt", "help", "init",
+  "list", "show", "summary", "version",
+]);
 
 interface DefinedCommands {
   scripts: Set<string>;
   targets: Set<string>;
   /** A pattern or generated rule can build any target. */
   anyTarget: boolean;
+  recipes?: Set<string>;
+  /** Imports can provide recipes outside the discovered justfiles. */
+  anyRecipe: boolean;
 }
 
-/** Scripts and targets from every package.json and Makefile in the repo. */
+/** Scripts, targets and recipes from across the repo. */
 function definedCommands(ctx: RuleContext): DefinedCommands {
-  const out: DefinedCommands = { scripts: new Set(), targets: new Set(), anyTarget: false };
+  const out: DefinedCommands = {
+    scripts: new Set(), targets: new Set(), anyTarget: false, anyRecipe: false,
+  };
   for (const file of ctx.inv.files) {
     const base = baseOf(file);
     if (base === "package.json") {
@@ -34,12 +43,27 @@ function definedCommands(ctx: RuleContext): DefinedCommands {
           else out.targets.add(target);
         }
       }
+    } else if (base === "justfile" || base === "Justfile") {
+      const text = ctx.fs.readUtf8(joinRel(ctx.inv.root, file));
+      if (text === undefined || /^import\??[ \t]/m.test(text)) {
+        out.anyRecipe = true;
+        continue;
+      }
+      const recipes = (out.recipes ??= new Set());
+      // Only top-level headers, including quiet and parameterized recipes. Exclude :=.
+      for (const m of text.matchAll(/^@?([\w-]+)(?:[ \t][^:\r\n]*)?:(?!=)/gm)) {
+        recipes.add(m[1]!);
+      }
+      // Aliases and module names are also valid first arguments.
+      for (const m of text.matchAll(/^(?:alias|mod\??)[ \t]+([\w-]+)/gm)) {
+        recipes.add(m[1]!);
+      }
     }
   }
   return out;
 }
 
-/** Referenced package scripts / make targets that are not defined. */
+/** Referenced package scripts, make targets and just recipes that are not defined. */
 export const deadCommandRule: Rule = {
   id: "dead-command",
   defaultSeverity: "error",
@@ -73,6 +97,14 @@ export const deadCommandRule: Rule = {
             report(
               `\`npm ${verb}\` referenced but no "${verb}" script is defined`,
               `define "${verb}" in package.json or use \`npm run <script>\``,
+            );
+          }
+        } else if (bin === "just" && defined.recipes && !defined.anyRecipe) {
+          // Check only a literal first argument, never options, overrides or expansions.
+          if (/^[a-zA-Z_][\w-]*$/.test(verb) && !JUST_VERBS.has(verb) && !defined.recipes.has(verb)) {
+            report(
+              `\`just ${verb}\` referenced but no such recipe exists`,
+              `add a ${verb}: recipe to the justfile or update the instruction`,
             );
           }
         } else if (bin === "make" && !defined.anyTarget) {

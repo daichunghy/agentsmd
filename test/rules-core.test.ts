@@ -85,6 +85,67 @@ describe("dead-command", () => {
       line: 5,
     });
   });
+
+  it.each(["justfile", "tools/Justfile"])("checks recipes from %s", (file) => {
+    const ctx = ctxFor({
+      ".git/config": "",
+      "AGENTS.md": [
+        "Run `just build-site docs` or `just b`.",
+        "```sh",
+        "$ just check && just missing-recipe",
+        "```",
+      ].join("\n"),
+      [file]: "alias b := build-site\n@build-site dir: check\n    echo {{dir}}\ncheck:\n",
+    });
+    expect(runRules(ctx, [deadCommandRule])).toMatchObject([
+      {
+        ruleId: "dead-command",
+        file: "AGENTS.md",
+        line: 3,
+        severity: "error",
+        message: "`just missing-recipe` referenced but no such recipe exists",
+      },
+    ]);
+  });
+
+  it("ignores just commands without a justfile", () => {
+    const ctx = ctxFor({ ".git/config": "", "AGENTS.md": "Run `just missing`." });
+    expect(runRules(ctx, [deadCommandRule])).toEqual([]);
+  });
+
+  it("does not count assignments or recipe bodies as just recipes", () => {
+    const ctx = ctxFor({
+      ".git/config": "",
+      "AGENTS.md": "Run `just mode` and `just echo`.",
+      justfile: "mode := 'dev'\nbuild:\n    echo mode: {{mode}}\n",
+    });
+    expect(runRules(ctx, [deadCommandRule]).map((f) => f.message)).toEqual([
+      "`just mode` referenced but no such recipe exists",
+      "`just echo` referenced but no such recipe exists",
+    ]);
+  });
+
+  it("skips just options, help, and non-literal recipe names", () => {
+    const ctx = ctxFor({
+      ".git/config": "",
+      "AGENTS.md": [
+        "Just run the tests. `just help`, `just list`, `just --show build`, `just -f other deploy`",
+        "`just $TASK`, `just build-${TARGET}`, `just {{recipe}}`, `just mode=dev build`",
+        "`just tools::build` or `just tools build`",
+      ].join("\n"),
+      Justfile: "mod tools\ntest:\n",
+    });
+    expect(runRules(ctx, [deadCommandRule])).toEqual([]);
+  });
+
+  it("does not assume a recipe is missing when the justfile imports other recipes", () => {
+    const ctx = ctxFor({
+      ".git/config": "",
+      "AGENTS.md": "Run `just deploy`.",
+      justfile: "import? 'local.just'\nbuild:\n",
+    });
+    expect(runRules(ctx, [deadCommandRule])).toEqual([]);
+  });
 });
 
 describe("registry + renderers", () => {

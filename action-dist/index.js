@@ -20077,8 +20077,27 @@ function codeCommands(text) {
 // src/rules/dead-command.ts
 var RUNNERS = /* @__PURE__ */ new Set(["npm", "pnpm", "yarn", "bun"]);
 var NAME = /^[\w][\w:.-]*[\w]$|^\w$/;
+var JUST_VERBS = /* @__PURE__ */ new Set([
+  "choose",
+  "completions",
+  "dump",
+  "edit",
+  "evaluate",
+  "fmt",
+  "help",
+  "init",
+  "list",
+  "show",
+  "summary",
+  "version"
+]);
 function definedCommands(ctx) {
-  const out = { scripts: /* @__PURE__ */ new Set(), targets: /* @__PURE__ */ new Set(), anyTarget: false };
+  const out = {
+    scripts: /* @__PURE__ */ new Set(),
+    targets: /* @__PURE__ */ new Set(),
+    anyTarget: false,
+    anyRecipe: false
+  };
   for (const file of ctx.inv.files) {
     const base = baseOf(file);
     if (base === "package.json") {
@@ -20094,6 +20113,19 @@ function definedCommands(ctx) {
           if (target.includes("%") || target.includes("$")) out.anyTarget = true;
           else out.targets.add(target);
         }
+      }
+    } else if (base === "justfile" || base === "Justfile") {
+      const text = ctx.fs.readUtf8(joinRel(ctx.inv.root, file));
+      if (text === void 0 || /^import\??[ \t]/m.test(text)) {
+        out.anyRecipe = true;
+        continue;
+      }
+      const recipes = out.recipes ??= /* @__PURE__ */ new Set();
+      for (const m of text.matchAll(/^@?([\w-]+)(?:[ \t][^:\r\n]*)?:(?!=)/gm)) {
+        recipes.add(m[1]);
+      }
+      for (const m of text.matchAll(/^(?:alias|mod\??)[ \t]+([\w-]+)/gm)) {
+        recipes.add(m[1]);
       }
     }
   }
@@ -20132,6 +20164,13 @@ var deadCommandRule = {
             report(
               `\`npm ${verb}\` referenced but no "${verb}" script is defined`,
               `define "${verb}" in package.json or use \`npm run <script>\``
+            );
+          }
+        } else if (bin === "just" && defined.recipes && !defined.anyRecipe) {
+          if (/^[a-zA-Z_][\w-]*$/.test(verb) && !JUST_VERBS.has(verb) && !defined.recipes.has(verb)) {
+            report(
+              `\`just ${verb}\` referenced but no such recipe exists`,
+              `add a ${verb}: recipe to the justfile or update the instruction`
             );
           }
         } else if (bin === "make" && !defined.anyTarget) {
