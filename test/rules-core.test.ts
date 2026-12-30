@@ -5,6 +5,7 @@ import { lint } from "../src/lint.js";
 import {
   exitCodeFor,
   renderJson,
+  renderSarif,
   renderText,
 } from "../src/report.js";
 import { runRules } from "../src/rules/registry.js";
@@ -184,5 +185,49 @@ describe("registry + renderers", () => {
     expect(exitCodeFor([warn], "error")).toBe(0);
     expect(exitCodeFor([warn], "warning")).toBe(1);
     expect(exitCodeFor([err], "error")).toBe(1);
+  });
+
+  it("renders deterministic SARIF 2.1.0 with sorted rules and relative URIs", () => {
+    const ctx = ctxFor(TREE);
+    const findings = lint(ctx);
+    const sarifA = renderSarif(findings, "0.2.0");
+    const sarifB = renderSarif(findings, "0.2.0");
+    expect(sarifA).toBe(sarifB);
+    const parsed = JSON.parse(sarifA) as {
+      version: string;
+      $schema: string;
+      runs: Array<{
+        tool: { driver: { name: string; version: string; rules: Array<{ id: string }> } };
+        results: Array<{
+          ruleId: string;
+          level: string;
+          message: { text: string };
+          locations: Array<{ physicalLocation: { artifactLocation: { uri: string }; region: { startLine: number } } }>;
+        }>;
+      }>;
+    };
+    expect(parsed.version).toBe("2.1.0");
+    expect(parsed.$schema).toContain("sarif-2.1.0");
+    const run = parsed.runs[0]!;
+    expect(run.tool.driver.name).toBe("agentsmd");
+    expect(run.tool.driver.version).toBe("0.2.0");
+    const ruleIds = run.tool.driver.rules.map((r) => r.id);
+    expect(ruleIds).toEqual([...ruleIds].sort());
+    expect(run.results.length).toBe(findings.length);
+    for (const [idx, result] of run.results.entries()) {
+      const expected = findings[idx]!;
+      expect(result.ruleId).toBe(expected.ruleId);
+      expect(result.level).toBe(expected.severity);
+      expect(result.message.text).toContain(expected.fixHint);
+      const loc = result.locations[0]!.physicalLocation;
+      expect(loc.artifactLocation.uri).toBe(expected.file);
+      expect(loc.artifactLocation.uri.startsWith("/")).toBe(false);
+      expect(loc.region.startLine).toBe(Math.max(1, expected.line));
+    }
+    const empty = JSON.parse(renderSarif([], "0.2.0")) as {
+      runs: Array<{ results: unknown[]; tool: { driver: { rules: unknown[] } } }>;
+    };
+    expect(empty.runs[0]!.results).toEqual([]);
+    expect(empty.runs[0]!.tool.driver.rules).toEqual([]);
   });
 });

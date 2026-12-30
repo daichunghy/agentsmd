@@ -6,7 +6,7 @@ import { resolveTargetDir } from "./target-dir.js";
 import { contextFromCwd, lint } from "./lint.js";
 import { RealFs, type WriteReader } from "./fs-types.js";
 import { runInit } from "./init.js";
-import { exitCodeFor, renderJson, renderText } from "./report.js";
+import { exitCodeFor, renderJson, renderSarif, renderText } from "./report.js";
 import { computeScore, renderScoreText } from "./score.js";
 import { runSync } from "./sync.js";
 import { runDoctor } from "./wiring.js";
@@ -31,6 +31,7 @@ Commands:
 
 Flags:
   --json            Canonical JSON output (init, doctor, lint, score)
+  --sarif           Deterministic SARIF 2.1.0 output (lint)
   --adopt           Wrap existing CLAUDE.md without deleting content (sync)
   --copilot-copy    Also write a managed Copilot Chat copy (sync)
   --claude-stub     Write CLAUDE.md even if none exists (sync; old Claude Code)
@@ -44,6 +45,7 @@ Examples:
   npx @daichunghy/agentsmd doctor
   npx @daichunghy/agentsmd init --config
   npx @daichunghy/agentsmd lint --json
+  npx @daichunghy/agentsmd lint --sarif
   npx @daichunghy/agentsmd sync --adopt
   npx @daichunghy/agentsmd score --json
 
@@ -70,12 +72,13 @@ Exit 0 on write or skip; 2 when not in a git repository.
 `;
 
 const LINT_HELP = `\
-Usage: agentsmd lint [--json]
+Usage: agentsmd lint [--json | --sarif]
 
 Find instruction rot: dead paths, dead commands, sprawl, budgets, hygiene.
 
 Options:
   --json     Canonical JSON findings
+  --sarif    Deterministic SARIF 2.1.0 output for GitHub Code Scanning
   -h, --help Show this help
 
 Exit 0 when clean; 1 when findings meet fail-on (default: error);
@@ -231,7 +234,7 @@ interface CommandArgSpec {
 
 const COMMAND_ARGS: Record<string, CommandArgSpec> = {
   init: { flags: ["--json", "--config", "--force", "-h", "--help"] },
-  lint: { flags: ["--json", "-h", "--help"] },
+  lint: { flags: ["--json", "--sarif", "-h", "--help"] },
   doctor: { flags: ["--json", "-h", "--help"] },
   sync: { flags: ["--adopt", "--claude-stub", "--copilot-copy", "-h", "--help"] },
   explain: { flags: ["--json", "-h", "--help"], positionals: 1 },
@@ -422,6 +425,10 @@ function lintCommand(args: string[]): number {
   const invalid = validateArgs("lint", args);
   if (invalid !== undefined) return usageError(invalid);
   const json = args.includes("--json");
+  const sarif = args.includes("--sarif");
+  if (json && sarif) {
+    return usageError("lint: --json and --sarif cannot be used together");
+  }
   let ctxOrErr;
   try {
     ctxOrErr = contextFromCwd(new RealFs(), process.cwd());
@@ -437,7 +444,11 @@ function lintCommand(args: string[]): number {
     return 2;
   }
   const findings = lint(ctxOrErr.ctx);
-  const out = json ? renderJson(findings) : renderText(findings);
+  const out = json
+    ? renderJson(findings)
+    : sarif
+      ? renderSarif(findings, VERSION)
+      : renderText(findings);
   process.stdout.write(out);
   return exitCodeFor(findings, ctxOrErr.ctx.inv.config.failOn);
 }
