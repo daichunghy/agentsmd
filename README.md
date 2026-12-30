@@ -47,7 +47,7 @@ CLI (or Node.js 22.12+ for source development), inside a git repository.
 | Command | What it does |
 | --- | --- |
 | `explain [folder]` | What each agent reads and skips there, and why |
-| `lint` | Finds instructions that no longer match the repository |
+| `lint` | Finds instructions that no longer match the repository (`--json`, `--sarif`) |
 | `sync` | Writes the missing wiring so every agent gets `AGENTS.md` |
 | `doctor` | One line per tool: is `AGENTS.md` reaching it? |
 | `init` | Writes a starter `AGENTS.md` |

@@ -76,4 +76,16 @@ describe("cli", () => {
     expect(stdout).toContain("AGENTS.md already exists");
     expect(stdout).not.toContain("wrote AGENTS.md");
   });
+
+  it("lint --sarif emits SARIF 2.1.0 and rejects combining with --json", async () => {
+    const { code, stdout } = await captureIo(() => runCli(["lint", "--sarif"]));
+    expect(code).toBe(0);
+    const parsed = JSON.parse(stdout) as { version: string; runs: Array<{ tool: { driver: { name: string } } }> };
+    expect(parsed.version).toBe("2.1.0");
+    expect(parsed.runs[0]?.tool.driver.name).toBe("agentsmd");
+
+    const bad = await captureIo(() => runCli(["lint", "--json", "--sarif"]));
+    expect(bad.code).toBe(2);
+    expect(bad.stderr).toContain("cannot be used together");
+  });
 });
