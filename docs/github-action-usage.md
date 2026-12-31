@@ -93,10 +93,55 @@ With `badge-write: true` on the default branch, the Action commits
 shields.io at that file as an endpoint badge. The job needs
 `contents: write`.
 
+## GitHub Code Scanning (`--sarif`)
+
+`lint --sarif` emits deterministic SARIF 2.1.0 to stdout with zero runtime
+dependencies. Upload it with `github/codeql-action/upload-sarif` so findings
+appear in the repository's **Security → Code scanning** tab:
+
+```yaml
+name: agentsmd-sarif
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  sarif:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Lint instruction files to SARIF
+        run: npx --yes @daichunghy/agentsmd lint --sarif > agentsmd.sarif
+      - name: Upload SARIF to GitHub Code Scanning
+        if: ${{ !cancelled() }}
+        uses: github/codeql-action/upload-sarif@b96794f015dfd88f77b49b1c93e0fa7110f94c63 # v4.38.0
+        with:
+          sarif_file: agentsmd.sarif
+          category: agentsmd
+```
+
+Use `if: ${{ !cancelled() }}` on the upload step because `lint --sarif` exits
+non-zero when findings violate `failOn`.
+
 ## Local equivalent
 
 ```sh
 npx @daichunghy/agentsmd doctor
 npx @daichunghy/agentsmd lint --json
+npx @daichunghy/agentsmd lint --sarif
 npx @daichunghy/agentsmd score --json
 ```
+
+See [`docs/case-study.md`](case-study.md) for real-world results across 14
+public repositories.

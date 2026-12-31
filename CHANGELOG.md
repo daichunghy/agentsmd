@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `dead-command` now checks `just <recipe>` invocations against `justfile` /
+  `Justfile` recipes, aliases, and modules (#52, contributed by `@SuNeK9`).
+- `lint --sarif` outputs deterministic SARIF 2.1.0 for GitHub Code Scanning
+  with zero runtime dependencies (#53).
+- `docs/case-study.md` summarizes read-only dogfooding results across 14
+  public repositories; `docs/github-action-usage.md` now includes a
+  `github/codeql-action/upload-sarif` workflow example.
+
+### Changed
+- CI and publish workflows now SHA-pin third-party actions, set
+  `persist-credentials: false`, and declare explicit `timeout-minutes`.
+
 ### Fixed
 - `claude-ignores-agents`, `stub-broken`, and `sync --adopt` now use
   `@../AGENTS.md` (instead of `@AGENTS.md`) for `.claude/CLAUDE.md`, matching
