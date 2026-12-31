@@ -9,6 +9,58 @@ const JUST_VERBS = new Set([
   "list", "show", "summary", "version",
 ]);
 
+/** The tasks in one Taskfile, or undefined when they cannot all be known from its text. */
+function taskNames(text: string): string[] | undefined {
+  const names: string[] = [];
+  let inTasks = false;
+  let nameIndent: number | undefined;
+  let fieldIndent: number | undefined;
+  let inAliases = false;
+  for (const raw of text.split(/\r?\n/)) {
+    if (/^\s*(?:#|$)/.test(raw)) continue;
+    const indent = raw.length - raw.trimStart().length;
+    const line = raw.trim();
+    if (indent === 0) {
+      // Included files bring their own tasks.
+      if (/^["']?includes["']?\s*:/.test(line)) return undefined;
+      inTasks = /^["']?tasks["']?\s*:/.test(line);
+      // Anything after the colon (`{...}`, an anchor) is YAML this does not read.
+      if (inTasks && !/^["']?tasks["']?\s*:\s*(?:#.*)?$/.test(line)) return undefined;
+      nameIndent = undefined;
+      continue;
+    }
+    if (!inTasks) continue;
+    nameIndent ??= indent;
+    if (indent <= nameIndent) {
+      const m = /^(?:"([^"]+)"|'([^']+)'|([^\s"'#&*?!{[|<>%@`-][^#]*?))\s*:(?:\s|$)/.exec(line);
+      const name = m?.[1] ?? m?.[2] ?? m?.[3];
+      // A wildcard task (`start:*`) accepts many names.
+      if (name === undefined || indent < nameIndent || name.includes("*")) return undefined;
+      names.push(name);
+      fieldIndent = undefined;
+      inAliases = false;
+      continue;
+    }
+    fieldIndent ??= indent;
+    if (indent === fieldIndent && !line.startsWith("-")) {
+      const m = /^aliases\s*:\s*(.*)$/.exec(line);
+      inAliases = m !== null;
+      const inline = (m?.[1] ?? "").replace(/(?:^|\s)#.*$/, "");
+      if (inline === "") continue;
+      const list = /^\[(.*)\]$/.exec(inline);
+      if (list === null) return undefined;
+      names.push(...list[1]!.split(",").map(unquote));
+    } else if (inAliases) {
+      names.push(unquote(line.replace(/^-\s*/, "").replace(/\s#.*$/, "")));
+    }
+  }
+  return names;
+}
+
+function unquote(value: string): string {
+  return value.trim().replace(/^(["'])(.*)\1$/, "$2");
+}
+
 interface DefinedCommands {
   scripts: Set<string>;
   targets: Set<string>;
@@ -17,12 +69,15 @@ interface DefinedCommands {
   recipes?: Set<string>;
   /** Imports can provide recipes outside the discovered justfiles. */
   anyRecipe: boolean;
+  tasks?: Set<string>;
+  /** Includes, wildcards or unusual YAML can provide tasks this rule cannot see. */
+  anyTask: boolean;
 }
 
-/** Scripts, targets and recipes from across the repo. */
+/** Scripts, targets, recipes and tasks from across the repo. */
 function definedCommands(ctx: RuleContext): DefinedCommands {
   const out: DefinedCommands = {
-    scripts: new Set(), targets: new Set(), anyTarget: false, anyRecipe: false,
+    scripts: new Set(), targets: new Set(), anyTarget: false, anyRecipe: false, anyTask: false,
   };
   for (const file of ctx.inv.files) {
     const base = baseOf(file);
@@ -58,12 +113,21 @@ function definedCommands(ctx: RuleContext): DefinedCommands {
       for (const m of text.matchAll(/^(?:alias|mod\??)[ \t]+([\w-]+)/gm)) {
         recipes.add(m[1]!);
       }
+    } else if (/^[Tt]askfile\.ya?ml$/.test(base)) {
+      const text = ctx.fs.readUtf8(joinRel(ctx.inv.root, file));
+      const names = text === undefined ? undefined : taskNames(text);
+      if (names === undefined) {
+        out.anyTask = true;
+        continue;
+      }
+      const tasks = (out.tasks ??= new Set());
+      for (const name of names) tasks.add(name);
     }
   }
   return out;
 }
 
-/** Referenced package scripts, make targets and just recipes that are not defined. */
+/** Referenced package scripts, make targets, just recipes and Taskfile tasks that are not defined. */
 export const deadCommandRule: Rule = {
   id: "dead-command",
   defaultSeverity: "error",
@@ -105,6 +169,14 @@ export const deadCommandRule: Rule = {
             report(
               `\`just ${verb}\` referenced but no such recipe exists`,
               `add a ${verb}: recipe to the justfile or update the instruction`,
+            );
+          }
+        } else if (bin === "task" && defined.tasks && !defined.anyTask) {
+          // Check only a literal first argument, never flags, variables or expansions.
+          if (/^[a-zA-Z_](?:[\w:.-]*\w)?$/.test(verb) && !defined.tasks.has(verb)) {
+            report(
+              `\`task ${verb}\` referenced but no such task exists`,
+              `add a ${verb}: task to the Taskfile or update the instruction`,
             );
           }
         } else if (bin === "make" && !defined.anyTarget) {

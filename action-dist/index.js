@@ -20091,12 +20091,59 @@ var JUST_VERBS = /* @__PURE__ */ new Set([
   "summary",
   "version"
 ]);
+function taskNames(text) {
+  const names = [];
+  let inTasks = false;
+  let nameIndent;
+  let fieldIndent;
+  let inAliases = false;
+  for (const raw of text.split(/\r?\n/)) {
+    if (/^\s*(?:#|$)/.test(raw)) continue;
+    const indent = raw.length - raw.trimStart().length;
+    const line = raw.trim();
+    if (indent === 0) {
+      if (/^["']?includes["']?\s*:/.test(line)) return void 0;
+      inTasks = /^["']?tasks["']?\s*:/.test(line);
+      if (inTasks && !/^["']?tasks["']?\s*:\s*(?:#.*)?$/.test(line)) return void 0;
+      nameIndent = void 0;
+      continue;
+    }
+    if (!inTasks) continue;
+    nameIndent ??= indent;
+    if (indent <= nameIndent) {
+      const m = /^(?:"([^"]+)"|'([^']+)'|([^\s"'#&*?!{[|<>%@`-][^#]*?))\s*:(?:\s|$)/.exec(line);
+      const name = m?.[1] ?? m?.[2] ?? m?.[3];
+      if (name === void 0 || indent < nameIndent || name.includes("*")) return void 0;
+      names.push(name);
+      fieldIndent = void 0;
+      inAliases = false;
+      continue;
+    }
+    fieldIndent ??= indent;
+    if (indent === fieldIndent && !line.startsWith("-")) {
+      const m = /^aliases\s*:\s*(.*)$/.exec(line);
+      inAliases = m !== null;
+      const inline = (m?.[1] ?? "").replace(/(?:^|\s)#.*$/, "");
+      if (inline === "") continue;
+      const list = /^\[(.*)\]$/.exec(inline);
+      if (list === null) return void 0;
+      names.push(...list[1].split(",").map(unquote));
+    } else if (inAliases) {
+      names.push(unquote(line.replace(/^-\s*/, "").replace(/\s#.*$/, "")));
+    }
+  }
+  return names;
+}
+function unquote(value) {
+  return value.trim().replace(/^(["'])(.*)\1$/, "$2");
+}
 function definedCommands(ctx) {
   const out = {
     scripts: /* @__PURE__ */ new Set(),
     targets: /* @__PURE__ */ new Set(),
     anyTarget: false,
-    anyRecipe: false
+    anyRecipe: false,
+    anyTask: false
   };
   for (const file of ctx.inv.files) {
     const base = baseOf(file);
@@ -20127,6 +20174,15 @@ function definedCommands(ctx) {
       for (const m of text.matchAll(/^(?:alias|mod\??)[ \t]+([\w-]+)/gm)) {
         recipes.add(m[1]);
       }
+    } else if (/^[Tt]askfile\.ya?ml$/.test(base)) {
+      const text = ctx.fs.readUtf8(joinRel(ctx.inv.root, file));
+      const names = text === void 0 ? void 0 : taskNames(text);
+      if (names === void 0) {
+        out.anyTask = true;
+        continue;
+      }
+      const tasks = out.tasks ??= /* @__PURE__ */ new Set();
+      for (const name of names) tasks.add(name);
     }
   }
   return out;
@@ -20171,6 +20227,13 @@ var deadCommandRule = {
             report(
               `\`just ${verb}\` referenced but no such recipe exists`,
               `add a ${verb}: recipe to the justfile or update the instruction`
+            );
+          }
+        } else if (bin === "task" && defined.tasks && !defined.anyTask) {
+          if (/^[a-zA-Z_](?:[\w:.-]*\w)?$/.test(verb) && !defined.tasks.has(verb)) {
+            report(
+              `\`task ${verb}\` referenced but no such task exists`,
+              `add a ${verb}: task to the Taskfile or update the instruction`
             );
           }
         } else if (bin === "make" && !defined.anyTarget) {
