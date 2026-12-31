@@ -90,4 +90,28 @@ describe("runInit", () => {
     const score = computeScore(ctx, lint(ctx));
     expect(score.breakdown.coverage).toBe(30);
   });
+
+  it("previews planned files without writing when dryRun is true", () => {
+    const fs = new MemFs({ ".git/config": "" });
+    expect(runInit(fs, "", { force: false, config: true, dryRun: true })).toEqual({
+      skipped: [],
+      wrote: ["AGENTS.md", "agentsmd.config.json"],
+    });
+    expect(fs.readUtf8("AGENTS.md")).toBeUndefined();
+    expect(fs.readUtf8("agentsmd.config.json")).toBeUndefined();
+  });
+
+  it("does not overwrite existing files in dryRun even with force", () => {
+    const fs = new MemFs({ ".git/config": "", "AGENTS.md": "# mine\n" });
+    expect(runInit(fs, "", { force: false, config: true, dryRun: true })).toEqual({
+      skipped: ["AGENTS.md"],
+      wrote: ["agentsmd.config.json"],
+    });
+    expect(runInit(fs, "", { force: true, config: true, dryRun: true })).toEqual({
+      skipped: [],
+      wrote: ["AGENTS.md", "agentsmd.config.json"],
+    });
+    expect(fs.readUtf8("AGENTS.md")).toBe("# mine\n");
+    expect(fs.readUtf8("agentsmd.config.json")).toBeUndefined();
+  });
 });
