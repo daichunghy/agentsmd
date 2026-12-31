@@ -1,7 +1,8 @@
 import type { RepoInventory } from "../discovery.js";
 import type { FileReader } from "../fs-types.js";
 import { pullsIn } from "../imports.js";
-import { baseOf, dirOf, inDir } from "../paths.js";
+import { parseMarkdown } from "../markdown.js";
+import { baseOf, dirOf, inDir, resolveRel } from "../paths.js";
 import { joinRel, type Finding, type Rule } from "../rules/types.js";
 import { copilotCopyState } from "./copilot.js";
 
@@ -68,8 +69,47 @@ export function nestedAgentsDirs(inv: RepoInventory): string[] {
     .filter((d) => d !== "" && baseOf(d) !== ".claude");
 }
 
-function warn(file: string, message: string, fixHint: string): Finding {
-  return { ruleId: "claude-ignores-agents", severity: "warning", file, line: 1, message, fixHint };
+/** Characters that end a path in Markdown: spaces, quotes, brackets, emphasis and most punctuation. */
+const AROUND_PATH = /[\s`'"“”‘’<>()[\]{}|*,;:!?=#@–—]+/;
+
+/** First line of a Claude file that names `agents` in a link, a code span or plain text. */
+function mentionLine(fs: FileReader, root: string, file: string, agents: string): number | undefined {
+  const text = fs.readUtf8(joinRel(root, file)) ?? "";
+  for (const line of parseMarkdown(text).lines) {
+    if (line.kind === "fence" || line.kind === "comment") continue;
+    for (const word of line.text.split(AROUND_PATH)) {
+      const path = word.replace(/\.+$/, "");
+      // What is left of a web address: another site's AGENTS.md.
+      if (baseOf(path) !== "AGENTS.md" || path.startsWith("//")) continue;
+      // People write the path from the file or from the top of the repository.
+      if (resolveRel(dirOf(file), path) === agents || resolveRel("", path) === agents) return line.n;
+    }
+  }
+  return undefined;
+}
+
+/** The Claude file to report for an unread `agents`, and the line that names it, if one does. */
+function unreadBy(
+  fs: FileReader,
+  root: string,
+  files: string[],
+  agents: string,
+): { file: string; line?: number } {
+  // CLAUDE.local.md is personal, so it is reported only when it is alone.
+  const shared = files.filter((f) => baseOf(f) !== "CLAUDE.local.md");
+  for (const file of shared.length > 0 ? shared : files) {
+    const line = mentionLine(fs, root, file, agents);
+    if (line !== undefined) return { file, line };
+  }
+  return { file: files[0]! };
+}
+
+function mentionMessage(file: string, agents: string): string {
+  return `${file} mentions ${agents} but does not import it, and Claude Code does not load a file from a link or a mention`;
+}
+
+function warn(file: string, message: string, fixHint: string, line = 1): Finding {
+  return { ruleId: "claude-ignores-agents", severity: "warning", file, line, message, fixHint };
 }
 
 export function claudeFindings(fs: FileReader, inv: RepoInventory): Finding[] {
@@ -88,14 +128,17 @@ export function claudeFindings(fs: FileReader, inv: RepoInventory): Finding[] {
     });
   }
   if (state === "ignored") {
-    const file = rootFiles[0]!;
+    const { file, line } = unreadBy(fs, inv.root, rootFiles, "AGENTS.md");
     out.push(
       warn(
         file,
-        `Claude Code reads ${file} and never reads AGENTS.md, because nothing imports it`,
+        line === undefined
+          ? `Claude Code reads ${file} and never reads AGENTS.md, because nothing imports it`
+          : mentionMessage(file, "AGENTS.md"),
         file === "CLAUDE.local.md"
           ? "run `agentsmd sync` to add a CLAUDE.md that imports AGENTS.md"
           : `add an \`${importLineFor(file)}\` line to it, or run \`agentsmd sync --adopt\``,
+        line,
       ),
     );
   }
@@ -106,12 +149,15 @@ export function claudeFindings(fs: FileReader, inv: RepoInventory): Finding[] {
     if (own.length === 0) {
       if (rootFiles.length > 0) unread.push(agents);
     } else if (!own.some((f) => pullsIn(fs, inv.root, f, agents))) {
-      const file = own[0]!;
+      const { file, line } = unreadBy(fs, inv.root, own, agents);
       out.push(
         warn(
           file,
-          `Claude Code reads this file and never reads ${agents}, because nothing imports it`,
+          line === undefined
+            ? `Claude Code reads this file and never reads ${agents}, because nothing imports it`
+            : mentionMessage(file, agents),
           `add an \`${importLineFor(file)}\` line to it`,
+          line,
         ),
       );
     }
