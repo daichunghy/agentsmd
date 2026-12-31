@@ -5,7 +5,7 @@ import { explain, renderExplain } from "./explain.js";
 import { resolveTargetDir } from "./target-dir.js";
 import { contextFromCwd, lint } from "./lint.js";
 import { RealFs, type WriteReader } from "./fs-types.js";
-import { runInit } from "./init.js";
+import { EXAMPLE_CONFIG, runInit, STARTER_AGENTS_MD } from "./init.js";
 import { exitCodeFor, renderJson, renderSarif, renderText } from "./report.js";
 import { computeScore, renderScoreText } from "./score.js";
 import { runSync } from "./sync.js";
@@ -37,6 +37,7 @@ Flags:
   --claude-stub     Write CLAUDE.md even if none exists (sync; old Claude Code)
   --force           Overwrite files that init would otherwise skip
   --config          Write agentsmd.config.json (init)
+  --dry-run         Preview starter files without writing to disk (init)
   -h, --help        Show help
   -v, --version     Print version
 
@@ -56,7 +57,7 @@ Exit codes:
 `;
 
 const INIT_HELP = `\
-Usage: agentsmd init [--json] [--config] [--force]
+Usage: agentsmd init [--json] [--config] [--force] [--dry-run]
 
 Create a short starter AGENTS.md when the root file is missing.
 Never writes CLAUDE.md, GEMINI.md, or Copilot instruction files
@@ -65,6 +66,7 @@ Never writes CLAUDE.md, GEMINI.md, or Copilot instruction files
 Options:
   --config   Write agentsmd.config.json when missing
   --force    Overwrite AGENTS.md and/or config with the starter
+  --dry-run  Preview starter files without writing to disk
   --json     Canonical JSON: { "skipped": [...], "wrote": [...] }
   -h, --help Show this help
 
@@ -196,15 +198,31 @@ function initCommand(args: string[]): number {
   const json = args.includes("--json");
   const config = args.includes("--config");
   const force = args.includes("--force");
+  const dryRun = args.includes("--dry-run");
   const fs = new RealFs();
   const root = findRepoRoot(fs, process.cwd());
   if (root === undefined) {
     process.stderr.write("not inside a git repository\n");
     return 2;
   }
-  const result = runInit(fs, root, { config, force });
+  const result = runInit(fs, root, { config, force, dryRun });
   if (json) {
-    process.stdout.write(canonicalJson(result) + "\n");
+    process.stdout.write(
+      canonicalJson(dryRun ? { ...result, dryRun: true } : result) + "\n",
+    );
+  } else if (dryRun) {
+    const plannedContent: Record<string, string> = {
+      "AGENTS.md": STARTER_AGENTS_MD,
+      "agentsmd.config.json": EXAMPLE_CONFIG,
+    };
+    for (const rel of result.wrote) {
+      process.stdout.write(`would write ${rel}\n`);
+      const content = plannedContent[rel];
+      if (content !== undefined) process.stdout.write(`${content}\n`);
+    }
+    for (const rel of result.skipped) {
+      process.stdout.write(`${rel} already exists\n`);
+    }
   } else {
     for (const rel of result.wrote) process.stdout.write(`wrote ${rel}\n`);
     for (const rel of result.skipped) {
@@ -233,7 +251,7 @@ interface CommandArgSpec {
 }
 
 const COMMAND_ARGS: Record<string, CommandArgSpec> = {
-  init: { flags: ["--json", "--config", "--force", "-h", "--help"] },
+  init: { flags: ["--json", "--config", "--force", "--dry-run", "-h", "--help"] },
   lint: { flags: ["--json", "--sarif", "-h", "--help"] },
   doctor: { flags: ["--json", "-h", "--help"] },
   sync: { flags: ["--adopt", "--claude-stub", "--copilot-copy", "-h", "--help"] },
