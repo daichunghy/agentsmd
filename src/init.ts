@@ -3,6 +3,7 @@ import type { WriteReader } from "./fs-types.js";
 export interface InitOptions {
   force: boolean;
   config: boolean;
+  dryRun?: boolean;
 }
 
 export interface InitResult {
@@ -58,7 +59,7 @@ export function runInit(
 ): InitResult {
   const wrote: string[] = [];
   const skipped: string[] = [];
-  maybeWrite(fs, root, "AGENTS.md", STARTER_AGENTS_MD, opts.force, wrote, skipped);
+  maybeWrite(fs, root, "AGENTS.md", STARTER_AGENTS_MD, opts.force, opts.dryRun ?? false, wrote, skipped);
   if (opts.config) {
     maybeWrite(
       fs,
@@ -66,6 +67,7 @@ export function runInit(
       "agentsmd.config.json",
       EXAMPLE_CONFIG,
       opts.force,
+      opts.dryRun ?? false,
       wrote,
       skipped,
     );
@@ -81,6 +83,7 @@ function maybeWrite(
   rel: string,
   content: string,
   force: boolean,
+  dryRun: boolean,
   wrote: string[],
   skipped: string[],
 ): void {
@@ -90,7 +93,9 @@ function maybeWrite(
     skipped.push(rel);
     return;
   }
-  fs.writeUtf8(path, content);
+  if (!dryRun) {
+    fs.writeUtf8(path, content);
+  }
   wrote.push(rel);
 }
 
