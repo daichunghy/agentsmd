@@ -4,6 +4,20 @@ import { joinRel, type Finding, type Rule, type RuleContext } from "./types.js";
 
 const RUNNERS = new Set(["npm", "pnpm", "yarn", "bun"]);
 const NAME = /^[\w][\w:.-]*[\w]$|^\w$/;
+// Built-ins, aliases and commands forwarded to npm take precedence over shorthand scripts.
+const PNPM_VERBS = new Set([
+  "access", "add", "adduser", "approve-builds", "audit", "bin", "c", "cache",
+  "cat-file", "cat-index", "clean", "completion", "config", "create", "dedupe",
+  "deploy", "deprecate", "dist-tag", "dlx", "doctor", "env", "exec", "fetch",
+  "find-hash", "get", "help", "i", "ignored-builds", "import", "info", "init",
+  "install", "install-test", "it", "licenses", "link", "list", "ln", "login",
+  "logout", "ls", "org", "outdated", "owner", "pack", "patch", "patch-commit",
+  "patch-remove", "ping", "profile", "prune", "publish", "rb", "rebuild",
+  "recursive", "remove", "rm", "root", "rt", "run", "run-script", "runtime",
+  "search", "self-update", "server", "set", "setup", "show", "stage", "start",
+  "store", "t", "team", "test", "token", "uninstall", "unlink", "unpublish",
+  "up", "update", "upgrade", "version", "view", "whoami", "why",
+]);
 const JUST_VERBS = new Set([
   "choose", "completions", "dump", "edit", "evaluate", "fmt", "help", "init",
   "list", "show", "summary", "version",
@@ -90,6 +104,13 @@ export const deadCommandRule: Rule = {
             report(
               `\`${bin} run ${script}\` referenced but not defined in any package.json`,
               `add a "${script}" script or update the instruction`,
+            );
+          }
+        } else if (bin === "pnpm" && words.length === 2) {
+          if (NAME.test(verb) && !PNPM_VERBS.has(verb) && !defined.scripts.has(verb)) {
+            report(
+              `\`pnpm ${verb}\` referenced but not defined in any package.json`,
+              `add a "${verb}" script or update the instruction`,
             );
           }
         } else if (bin === "npm" && (verb === "test" || verb === "start")) {
