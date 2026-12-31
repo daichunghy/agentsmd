@@ -113,8 +113,10 @@ a file you wrote. Use `--claude-stub` if your team runs an older Claude Code.
     fail-on: error # error | warning | never
 ```
 
-Findings show up on the lines of the pull request.
-[Inputs, outputs and the score badge](docs/github-action-usage.md).
+Findings show up on the lines of the pull request, or in GitHub Code
+Scanning via `lint --sarif`.
+[Inputs, outputs, SARIF upload and the score badge](docs/github-action-usage.md) ·
+[14-repo case study](docs/case-study.md).
 
 ## MCP
 
