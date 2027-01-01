@@ -28,6 +28,18 @@ export interface WriteReader extends FileReader {
   writeUtf8(path: string, content: string): void;
 }
 
+/** Whether a repository-relative write target or any parent below root is a symlink.
+ * Check each component so missing output files under linked directories are covered too.
+ */
+export function hasLinkedComponent(fs: FileReader, root: string, rel: string): boolean {
+  let path = root;
+  for (const component of rel.split("/")) {
+    path = path === "" ? component : `${path}/${component}`;
+    if (fs.isLink(path)) return true;
+  }
+  return false;
+}
+
 /** Real filesystem implementation. */
 export class RealFs implements WriteReader {
   readUtf8(path: string): string | undefined {

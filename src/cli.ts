@@ -35,7 +35,7 @@ Flags:
   --adopt           Wrap existing CLAUDE.md without deleting content (sync)
   --copilot-copy    Also write a managed Copilot Chat copy (sync)
   --claude-stub     Write CLAUDE.md even if none exists (sync; old Claude Code)
-  --force           Overwrite files that init would otherwise skip
+  --force           Overwrite files that init would otherwise skip (not symlinks)
   --config          Write agentsmd.config.json (init)
   -h, --help        Show help
   -v, --version     Print version
@@ -64,7 +64,7 @@ Never writes CLAUDE.md, GEMINI.md, or Copilot instruction files
 
 Options:
   --config   Write agentsmd.config.json when missing
-  --force    Overwrite AGENTS.md and/or config with the starter
+  --force    Overwrite AGENTS.md and/or config with the starter (not symlinks)
   --json     Canonical JSON: { "skipped": [...], "wrote": [...] }
   -h, --help Show this help
 

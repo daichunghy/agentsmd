@@ -7,6 +7,8 @@ import {
   writeFileSync,
   mkdirSync,
   readFileSync,
+  symlinkSync,
+  existsSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -104,6 +106,62 @@ describe("process release gate", () => {
     expect(run(`${bin} init --config --json`, tmp).out).toBe(
       '{"skipped":["AGENTS.md","agentsmd.config.json"],"wrote":[]}\n',
     );
+  });
+
+  it.skipIf(process.platform === "win32")("init preserves linked files even with --force", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "agentsmd-linked-init-"));
+    const repo = join(tmp, "repo");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    const original = join(tmp, "personal.md");
+    const missing = join(tmp, "missing.json");
+    writeFileSync(original, "# personal instructions\n");
+    symlinkSync(original, join(repo, "AGENTS.md"));
+    symlinkSync(missing, join(repo, "agentsmd.config.json"));
+    const bin = `node ${join(process.cwd(), "dist", "main.js")}`;
+    const result = run(`${bin} init --force --config --json`, repo);
+    expect(result.code).toBe(0);
+    expect(result.out).toBe('{"skipped":["AGENTS.md","agentsmd.config.json"],"wrote":[]}\n');
+    expect(readFileSync(original, "utf8")).toBe("# personal instructions\n");
+    expect(existsSync(missing)).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("sync does not write through linked parent directories", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "agentsmd-linked-sync-"));
+    const repo = join(tmp, "repo");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    writeFileSync(join(repo, "AGENTS.md"), "# instructions\n");
+    writeFileSync(join(repo, "GEMINI.md"), "# gemini\n");
+    for (const dir of [".gemini", ".github", ".claude"]) {
+      mkdirSync(join(tmp, dir));
+      symlinkSync(join(tmp, dir), join(repo, dir), "dir");
+    }
+    writeFileSync(join(tmp, ".gemini", "settings.json"), '{"theme":"dark"}\n');
+    writeFileSync(join(tmp, ".claude", "CLAUDE.md"), "# personal\n");
+    const bin = `node ${join(process.cwd(), "dist", "main.js")}`;
+    const result = run(`${bin} sync --adopt --copilot-copy`, repo);
+    expect(result.code).toBe(0);
+    expect(result.out).toContain(".gemini/settings.json");
+    expect(result.out).toContain(".github/copilot-instructions.md");
+    expect(result.out).toContain(".claude/CLAUDE.md");
+    expect(result.out).not.toContain("wrote ");
+    expect(readFileSync(join(tmp, ".gemini", "settings.json"), "utf8")).toBe('{"theme":"dark"}\n');
+    expect(readFileSync(join(tmp, ".claude", "CLAUDE.md"), "utf8")).toBe("# personal\n");
+    expect(existsSync(join(tmp, ".github", "copilot-instructions.md"))).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("sync leaves dangling output links alone", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "agentsmd-dangling-sync-"));
+    const repo = join(tmp, "repo");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    mkdirSync(join(repo, ".github"));
+    writeFileSync(join(repo, "AGENTS.md"), "# instructions\n");
+    const missing = join(tmp, "missing.md");
+    symlinkSync(missing, join(repo, ".github", "copilot-instructions.md"));
+    const bin = `node ${join(process.cwd(), "dist", "main.js")}`;
+    const result = run(`${bin} sync --copilot-copy`, repo);
+    expect(result.code).toBe(0);
+    expect(result.out).toContain("left unchanged");
+    expect(existsSync(missing)).toBe(false);
   });
 
   it("sync prints sync --adopt for unmanaged CLAUDE.md and is silent on the next run", () => {

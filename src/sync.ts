@@ -1,6 +1,6 @@
 import { sha256Hex } from "./canonical-json.js";
 import type { RepoInventory } from "./discovery.js";
-import type { WriteReader } from "./fs-types.js";
+import { hasLinkedComponent, type WriteReader } from "./fs-types.js";
 import { pullsIn } from "./imports.js";
 import { inDir } from "./paths.js";
 import { joinRel } from "./rules/types.js";
@@ -71,8 +71,8 @@ export function runSync(fs: WriteReader, inv: RepoInventory, opts: SyncOptions):
 }
 
 function write(fs: WriteReader, inv: RepoInventory, rel: string, text: string, out: SyncResult): void {
-  if (fs.isLink(joinRel(inv.root, rel))) {
-    out.notes.push(`agentsmd: ${rel} is a symlink; left unchanged`);
+  if (hasLinkedComponent(fs, inv.root, rel)) {
+    out.notes.push(`agentsmd: ${rel} is or passes through a symlink; left unchanged`);
     return;
   }
   fs.writeUtf8(joinRel(inv.root, rel), text);

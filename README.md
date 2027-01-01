@@ -57,6 +57,11 @@ CLI (or Node.js 22.12+ for source development), inside a git repository.
 Run them as `npx @daichunghy/agentsmd <command>`, or install once with
 `npm install --global @daichunghy/agentsmd` and type `agentsmd <command>`.
 
+## init
+
+`init --force` can replace ordinary existing starter files, but skips symbolic
+links.
+
 ## lint
 
 ```console
@@ -101,8 +106,8 @@ Claude Code v2.1.277 and later reads `AGENTS.md` by itself, until a
 - a one-line `CLAUDE.md` beside each nested `AGENTS.md` that is hidden
 - `AGENTS.md` in Gemini CLI's `context.fileName`
 
-It never writes `AGENTS.md`, never writes through a symlink, and never replaces
-a file you wrote. Use `--claude-stub` if your team runs an older Claude Code.
+It never writes `AGENTS.md`, never writes through a symlink (including linked
+parent directories), and never replaces a file you wrote. Use `--claude-stub` if your team runs an older Claude Code.
 
 ## GitHub Action
 
