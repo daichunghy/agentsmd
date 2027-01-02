@@ -11,7 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `dead-command` now checks `just <recipe>` invocations against `justfile` /
   `Justfile` recipes, aliases, and modules (#52, contributed by `@SuNeK9`).
 - `dead-command` now checks `task <name>` invocations against the tasks and
-  aliases in `Taskfile.yml` / `Taskfile.yaml` (#55).
+  aliases in `Taskfile.yml` / `Taskfile.yaml` (#58, contributed by `@PhysBY`).
+- `init --dry-run` previews starter files without writing to disk (#59,
+  contributed by `@wakashegepromax`).
 - `lint --sarif` outputs deterministic SARIF 2.1.0 for GitHub Code Scanning
   with zero runtime dependencies (#53).
 - `docs/case-study.md` summarizes read-only dogfooding results across 14
@@ -20,14 +22,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `claude-ignores-agents` now says so, and points at the line, when a Claude
-  file links or mentions `AGENTS.md` without importing it (#49).
+  file links or mentions `AGENTS.md` without importing it (#60, contributed by
+  `@PhysBY`).
+- `init` and `sync` preserve symbolic links and multi-hard-link instruction
+  files instead of overwriting through them (#61).
 - CI and publish workflows now SHA-pin third-party actions, set
-  `persist-credentials: false`, and declare explicit `timeout-minutes`.
+  `persist-credentials: false`, and declare explicit `timeout-minutes` (#54).
+- CodeQL `init` and `analyze` are updated together to `v4.39.7` with grouped
+  Dependabot updates (#64).
 
 ### Fixed
-- Avoid false missing-script errors on pnpm executable shorthand; explicit
-  run commands remain checked. Recognize Taskfile .dist and .override variants
-  and avoid false positives for wildcard aliases.
+- Avoid false missing-script errors on `pnpm` executable shorthand (#57 was
+  narrowed back to explicit `pnpm run <script>` in #67). Recognize Taskfile
+  `.dist` and `.override` variants and avoid false positives for wildcard
+  aliases (#67).
 - `claude-ignores-agents`, `stub-broken`, and `sync --adopt` now use
   `@../AGENTS.md` (instead of `@AGENTS.md`) for `.claude/CLAUDE.md`, matching
   how Claude Code resolves `@import` paths relative to the importing file.

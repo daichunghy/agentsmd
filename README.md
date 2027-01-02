@@ -50,7 +50,7 @@ CLI (or Node.js 22.12+ for source development), inside a git repository.
 | `lint` | Finds instructions that no longer match the repository (`--json`, `--sarif`) |
 | `sync` | Writes the missing wiring so every agent gets `AGENTS.md` |
 | `doctor` | One line per tool: is `AGENTS.md` reaching it? |
-| `init` | Writes a starter `AGENTS.md` |
+| `init` | Writes a starter `AGENTS.md` (`--dry-run`, `--config`, `--force`, `--json`) |
 | `score` | 0 to 100, with the reason for every point lost |
 | `mcp` | Serves `explain`, `lint`, `doctor` and `score` to agents over MCP |
 
@@ -59,8 +59,9 @@ Run them as `npx @daichunghy/agentsmd <command>`, or install once with
 
 ## init
 
-`init --force` can replace ordinary existing starter files, but skips symbolic
-links and files with multiple hard links.
+`init --dry-run` previews starter files without writing to disk. `init --force`
+can replace ordinary existing starter files, but skips symbolic links and files
+with multiple hard links.
 
 ## lint
 
