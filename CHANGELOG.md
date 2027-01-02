@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `dead-command` now checks `just <recipe>` invocations against `justfile` /
   `Justfile` recipes, aliases, and modules (#52, contributed by `@SuNeK9`).
+- `dead-command` now checks `task <name>` invocations against the tasks and
+  aliases in `Taskfile.yml` / `Taskfile.yaml` (#55).
 - `lint --sarif` outputs deterministic SARIF 2.1.0 for GitHub Code Scanning
   with zero runtime dependencies (#53).
 - `docs/case-study.md` summarizes read-only dogfooding results across 14

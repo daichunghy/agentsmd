@@ -197,6 +197,94 @@ describe("dead-command", () => {
     });
     expect(runRules(ctx, [deadCommandRule])).toEqual([]);
   });
+
+  const TASKFILE = [
+    "version: '3'",
+    "vars:",
+    "  mode: dev",
+    "tasks:",
+    "  # everything",
+    "  default:",
+    "    cmds: [task: build]",
+    "  build:",
+    "    aliases: [b, 'bundle']",
+    "    cmds:",
+    "      - echo building",
+    "      - task: lint:css",
+    '  "lint:css": stylelint .',
+    "  check: # all checks",
+    "    aliases:",
+    "      - verify",
+    "      - c # short",
+    "    vars:",
+    "      nested: 1",
+    "    cmds:",
+    "      - |",
+    "        inner: text",
+    "",
+  ].join("\n");
+  const taskMessages = (instructions: string, taskfile = TASKFILE, file = "Taskfile.yml"): string[] =>
+    runRules(ctxFor({ ".git/config": "", "AGENTS.md": instructions, [file]: taskfile }), [deadCommandRule]).map(
+      (f) => f.message,
+    );
+
+  it.each(["Taskfile.yml", "Taskfile.yaml", "taskfile.yml", "tools/taskfile.yaml"])("checks tasks from %s", (file) => {
+    const ctx = ctxFor({
+      ".git/config": "",
+      "AGENTS.md": [
+        "Run `task build`, `task b`, `task bundle` or `task lint:css`.",
+        "```sh",
+        "$ task check && task verify && task c && task missing:task",
+        "```",
+      ].join("\n"),
+      [file]: TASKFILE,
+    });
+    expect(runRules(ctx, [deadCommandRule])).toMatchObject([
+      {
+        ruleId: "dead-command",
+        file: "AGENTS.md",
+        line: 3,
+        severity: "error",
+        message: "`task missing:task` referenced but no such task exists",
+      },
+    ]);
+  });
+
+  it("does not count other Taskfile keys as tasks", () => {
+    const names = ["mode", "cmds", "nested", "inner", "version"];
+    expect(taskMessages(names.map((n) => `\`task ${n}\``).join(" "))).toEqual(
+      names.map((n) => `\`task ${n}\` referenced but no such task exists`),
+    );
+  });
+
+  it("reads a Taskfile with Windows line endings", () => {
+    expect(taskMessages("`task build` `task c` `task gone`", TASKFILE.replaceAll("\n", "\r\n"))).toEqual([
+      "`task gone` referenced but no such task exists",
+    ]);
+  });
+
+  it("skips task flags, variables, and non-literal task names", () => {
+    expect(
+      taskMessages(
+        "Any task works. `task`, `task --list`, `task -t other.yml deploy`, `task MODE=dev build`, `task $NAME`, `task build-${TARGET}`, `task {{.NAME}}`, `task <name>`",
+      ),
+    ).toEqual([]);
+  });
+
+  it("ignores task commands without a Taskfile", () => {
+    const ctx = ctxFor({ ".git/config": "", "AGENTS.md": "Run `task missing`." });
+    expect(runRules(ctx, [deadCommandRule])).toEqual([]);
+  });
+
+  it.each([
+    ["includes", "version: '3'\nincludes:\n  docs: ./docs\ntasks:\n  build: make\n"],
+    ["a wildcard task", "tasks:\n  start:*:\n    cmds: []\n"],
+    ["flow-style tasks", "tasks: { build: make }\n"],
+    ["a merged task", "tasks:\n  <<: *shared\n  build: make\n"],
+    ["aliases from an anchor", "tasks:\n  build:\n    aliases: *names\n"],
+  ])("does not assume a task is missing when the Taskfile has %s", (_, taskfile) => {
+    expect(taskMessages("Run `task deploy`.", taskfile)).toEqual([]);
+  });
 });
 
 describe("registry + renderers", () => {

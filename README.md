@@ -68,7 +68,7 @@ CLAUDE.md:1 warning claude-ignores-agents — Claude Code reads CLAUDE.md and ne
 | Rule | Level | Catches |
 | --- | --- | --- |
 | `dead-path` | error | a path in backticks that is gone |
-| `dead-command` | error | `npm run x` or `make x`, written as code, that is not defined |
+| `dead-command` | error | `npm run x`, `make x`, `just x` or `task x`, written as code, that is not defined |
 | `codex-budget-overflow` | error | more than 32 KiB of instructions, which Codex truncates |
 | `claude-ignores-agents` | warning | an `AGENTS.md` that a `CLAUDE.md` hides from Claude Code |
 | `gemini-unwired` | warning | Gemini CLI set up but not reading `AGENTS.md` |
