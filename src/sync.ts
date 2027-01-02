@@ -59,7 +59,7 @@ function ensureTrailingNewline(text: string): string {
 
 /**
  * Generate and repair the minimal wiring artifacts. Never writes AGENTS.md,
- * never writes through a symlink, and never replaces hand-written content
+ * never writes through a symlink or modifies a multiply linked file, and never replaces hand-written content
  * without `--adopt`. A second run changes nothing.
  */
 export function runSync(fs: WriteReader, inv: RepoInventory, opts: SyncOptions): SyncResult {
@@ -75,7 +75,12 @@ function write(fs: WriteReader, inv: RepoInventory, rel: string, text: string, o
     out.notes.push(`agentsmd: ${rel} is or passes through a symlink; left unchanged`);
     return;
   }
-  fs.writeUtf8(joinRel(inv.root, rel), text);
+  const path = joinRel(inv.root, rel);
+  if (fs.isHardLinked(path)) {
+    out.notes.push(`agentsmd: ${rel} has multiple hard links; left unchanged`);
+    return;
+  }
+  fs.writeUtf8(path, text);
   out.changed.push(rel);
 }
 

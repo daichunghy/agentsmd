@@ -49,7 +49,7 @@ export const EXAMPLE_CONFIG = `\
 
 /**
  * Create a starter root AGENTS.md and optionally agentsmd.config.json.
- * Never writes through a symlink, or writes other tools' instruction files.
+ * Skips symbolic links and multiply linked files, and never writes other tools' instruction files.
  */
 export function runInit(
   fs: WriteReader,
@@ -85,7 +85,7 @@ function maybeWrite(
   skipped: string[],
 ): void {
   const path = join(root, rel);
-  if (hasLinkedComponent(fs, root, rel) || (fs.exists(path) && !force)) {
+  if (hasLinkedComponent(fs, root, rel) || fs.isHardLinked(path) || (fs.exists(path) && !force)) {
     skipped.push(rel);
     return;
   }

@@ -60,7 +60,7 @@ Run them as `npx @daichunghy/agentsmd <command>`, or install once with
 ## init
 
 `init --force` can replace ordinary existing starter files, but skips symbolic
-links.
+links and files with multiple hard links.
 
 ## lint
 
@@ -107,7 +107,7 @@ Claude Code v2.1.277 and later reads `AGENTS.md` by itself, until a
 - `AGENTS.md` in Gemini CLI's `context.fileName`
 
 It never writes `AGENTS.md`, never writes through a symlink (including linked
-parent directories), and never replaces a file you wrote. Use `--claude-stub` if your team runs an older Claude Code.
+parent directories) or a file with multiple hard links, and never replaces a file you wrote. Use `--claude-stub` if your team runs an older Claude Code.
 
 ## GitHub Action
 

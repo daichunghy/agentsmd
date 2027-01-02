@@ -8,6 +8,8 @@ import {
   mkdirSync,
   readFileSync,
   symlinkSync,
+  linkSync,
+  statSync,
   existsSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -123,6 +125,58 @@ describe("process release gate", () => {
     expect(result.out).toBe('{"skipped":["AGENTS.md","agentsmd.config.json"],"wrote":[]}\n');
     expect(readFileSync(original, "utf8")).toBe("# personal instructions\n");
     expect(existsSync(missing)).toBe(false);
+  });
+
+  it("init --force preserves multiply linked instruction and config files", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "agentsmd-hardlink-init-"));
+    const repo = join(tmp, "repo");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    const original = join(tmp, "personal.md");
+    const config = join(tmp, "personal.json");
+    writeFileSync(original, "# personal instructions\n");
+    writeFileSync(config, '{"failOn":"warning"}\n');
+    linkSync(original, join(repo, "AGENTS.md"));
+    linkSync(config, join(repo, "agentsmd.config.json"));
+    const bin = `node ${join(process.cwd(), "dist", "main.js")}`;
+    const result = run(`${bin} init --force --config --json`, repo);
+    expect(result.code).toBe(0);
+    expect(result.out).toBe('{"skipped":["AGENTS.md","agentsmd.config.json"],"wrote":[]}\n');
+    expect(readFileSync(original, "utf8")).toBe("# personal instructions\n");
+    expect(readFileSync(config, "utf8")).toBe('{"failOn":"warning"}\n');
+    expect(statSync(original).nlink).toBe(2);
+    expect(statSync(config).nlink).toBe(2);
+  });
+
+  it("sync never overwrites a shared inode, including its own AGENTS.md", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "agentsmd-hardlink-sync-"));
+    const repo = join(tmp, "repo");
+    mkdirSync(join(repo, ".git"), { recursive: true });
+    mkdirSync(join(repo, ".gemini"));
+    mkdirSync(join(repo, ".github"));
+    const agents = join(repo, "AGENTS.md");
+    const settings = join(tmp, "settings.json");
+    const copilot = join(tmp, "copilot.md");
+    const managed = "<!-- agentsmd:managed sha256:00000000 -->\n# shared copy\n";
+    writeFileSync(agents, "# instructions\n");
+    writeFileSync(join(repo, "GEMINI.md"), "# gemini\n");
+    writeFileSync(settings, '{"theme":"dark"}\n');
+    writeFileSync(copilot, managed);
+    linkSync(agents, join(repo, "CLAUDE.md"));
+    linkSync(settings, join(repo, ".gemini", "settings.json"));
+    linkSync(copilot, join(repo, ".github", "copilot-instructions.md"));
+    const bin = `node ${join(process.cwd(), "dist", "main.js")}`;
+    const result = run(`${bin} sync --adopt --copilot-copy`, repo);
+    expect(result.code).toBe(0);
+    expect(result.out).not.toContain("wrote ");
+    for (const name of ["CLAUDE.md", ".gemini/settings.json", ".github/copilot-instructions.md"]) {
+      expect(result.out).toContain(`agentsmd: ${name} has multiple hard links; left unchanged`);
+    }
+    expect(readFileSync(agents, "utf8")).toBe("# instructions\n");
+    expect(readFileSync(settings, "utf8")).toBe('{"theme":"dark"}\n');
+    expect(readFileSync(copilot, "utf8")).toBe(managed);
+    expect(statSync(agents).nlink).toBe(2);
+    expect(statSync(settings).nlink).toBe(2);
+    expect(statSync(copilot).nlink).toBe(2);
   });
 
   it.skipIf(process.platform === "win32")("sync does not write through linked parent directories", () => {

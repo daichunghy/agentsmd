@@ -20827,6 +20827,14 @@ var RealFs = class {
       return void 0;
     }
   }
+  isHardLinked(path) {
+    try {
+      const stat2 = (0, import_node_fs.lstatSync)(path);
+      return stat2.isFile() && stat2.nlink > 1;
+    } catch {
+      return false;
+    }
+  }
   writeUtf8(path, content) {
     (0, import_node_fs.mkdirSync)((0, import_node_path.dirname)(path), { recursive: true });
     (0, import_node_fs.writeFileSync)(path, content, "utf8");

@@ -59,7 +59,7 @@ const INIT_HELP = `\
 Usage: agentsmd init [--json] [--config] [--force]
 
 Create a short starter AGENTS.md when the root file is missing.
-Even --force leaves symbolic links unchanged.
+Even --force leaves symbolic links and multiply linked files unchanged.
 Never writes CLAUDE.md, GEMINI.md, or Copilot instruction files
 (use agentsmd sync for wiring).
 
@@ -107,7 +107,8 @@ Usage: agentsmd sync [--adopt] [--claude-stub] [--copilot-copy]
 
 Write only the wiring that is missing. Claude Code v2.1.277+ reads AGENTS.md
 by itself, so nothing is written for it unless a CLAUDE.md hides AGENTS.md.
-Never writes AGENTS.md or through a symlink. A second run changes nothing.
+Never writes AGENTS.md, through a symlink, or to multiply linked files.
+A second run changes nothing.
 
 Options:
   --adopt         Add the import to a hand-written CLAUDE.md, keeping its text

@@ -47,6 +47,10 @@ export class MemFs implements WriteReader {
     return this.links.get(n) ?? n;
   }
 
+  isHardLinked(_path: string): boolean {
+    return false;
+  }
+
   isLink(path: string): boolean {
     return this.links.has(this.norm(path));
   }
