@@ -20523,8 +20523,32 @@ function claudeState(fs3, inv) {
 function nestedAgentsDirs(inv) {
   return inv.agentsFiles.map((a) => baseOf(a.rel) === "AGENTS.md" ? dirOf(a.rel) : "").filter((d) => d !== "" && baseOf(d) !== ".claude");
 }
-function warn(file, message, fixHint) {
-  return { ruleId: "claude-ignores-agents", severity: "warning", file, line: 1, message, fixHint };
+var AROUND_PATH = /[\s`'"“”‘’<>()[\]{}|*,;:!?=#@–—]+/;
+function mentionLine(fs3, root, file, agents) {
+  const text = fs3.readUtf8(joinRel(root, file)) ?? "";
+  for (const line of parseMarkdown(text).lines) {
+    if (line.kind === "fence" || line.kind === "comment") continue;
+    for (const word of line.text.split(AROUND_PATH)) {
+      const path = word.replace(/\.+$/, "");
+      if (baseOf(path) !== "AGENTS.md" || path.startsWith("//")) continue;
+      if (resolveRel(dirOf(file), path) === agents || resolveRel("", path) === agents) return line.n;
+    }
+  }
+  return void 0;
+}
+function unreadBy(fs3, root, files, agents) {
+  const shared = files.filter((f) => baseOf(f) !== "CLAUDE.local.md");
+  for (const file of shared.length > 0 ? shared : files) {
+    const line = mentionLine(fs3, root, file, agents);
+    if (line !== void 0) return { file, line };
+  }
+  return { file: files[0] };
+}
+function mentionMessage(file, agents) {
+  return `${file} mentions ${agents} but does not import it, and Claude Code does not load a file from a link or a mention`;
+}
+function warn(file, message, fixHint, line = 1) {
+  return { ruleId: "claude-ignores-agents", severity: "warning", file, line, message, fixHint };
 }
 function claudeFindings(fs3, inv) {
   const out = [];
@@ -20542,12 +20566,13 @@ function claudeFindings(fs3, inv) {
     });
   }
   if (state === "ignored") {
-    const file = rootFiles[0];
+    const { file, line } = unreadBy(fs3, inv.root, rootFiles, "AGENTS.md");
     out.push(
       warn(
         file,
-        `Claude Code reads ${file} and never reads AGENTS.md, because nothing imports it`,
-        file === "CLAUDE.local.md" ? "run `agentsmd sync` to add a CLAUDE.md that imports AGENTS.md" : `add an \`${importLineFor(file)}\` line to it, or run \`agentsmd sync --adopt\``
+        line === void 0 ? `Claude Code reads ${file} and never reads AGENTS.md, because nothing imports it` : mentionMessage(file, "AGENTS.md"),
+        file === "CLAUDE.local.md" ? "run `agentsmd sync` to add a CLAUDE.md that imports AGENTS.md" : `add an \`${importLineFor(file)}\` line to it, or run \`agentsmd sync --adopt\``,
+        line
       )
     );
   }
@@ -20558,12 +20583,13 @@ function claudeFindings(fs3, inv) {
     if (own.length === 0) {
       if (rootFiles.length > 0) unread.push(agents);
     } else if (!own.some((f) => pullsIn(fs3, inv.root, f, agents))) {
-      const file = own[0];
+      const { file, line } = unreadBy(fs3, inv.root, own, agents);
       out.push(
         warn(
           file,
-          `Claude Code reads this file and never reads ${agents}, because nothing imports it`,
-          `add an \`${importLineFor(file)}\` line to it`
+          line === void 0 ? `Claude Code reads this file and never reads ${agents}, because nothing imports it` : mentionMessage(file, agents),
+          `add an \`${importLineFor(file)}\` line to it`,
+          line
         )
       );
     }

@@ -41,6 +41,72 @@ describe("claudeState", () => {
   });
 });
 
+describe("a Claude file that mentions AGENTS.md without importing it", () => {
+  const find = (tree: Record<string, string>) =>
+    runRules(ctxFor({ ".git/config": "", "AGENTS.md": "# g", ...tree }), [claudeIgnoresAgentsRule]);
+
+  it("points at the link, the code span or the plain text", () => {
+    for (const mention of [
+      "See [AGENTS.md](AGENTS.md).",
+      "- Read [the rules](./AGENTS.md#setup) first",
+      "Rules are in `AGENTS.md`.",
+      "Rules are in **AGENTS.md**, not here.",
+      "Write `@AGENTS.md` to import it.",
+    ]) {
+      const findings = find({ "CLAUDE.md": `# mine\n\n${mention}\n` });
+      expect(findings, mention).toHaveLength(1);
+      expect(findings[0], mention).toMatchObject({ severity: "warning", file: "CLAUDE.md", line: 3 });
+      expect(findings[0]!.message, mention).toContain("mentions AGENTS.md but does not import it");
+      expect(findings[0]!.fixHint, mention).toContain("add an `@AGENTS.md` line");
+    }
+  });
+
+  it("suggests @../AGENTS.md for .claude/CLAUDE.md, whichever way the path is written", () => {
+    for (const path of ["AGENTS.md", "../AGENTS.md", "/AGENTS.md"]) {
+      const [finding] = find({ ".claude/CLAUDE.md": `[rules](${path})\n` });
+      expect(finding, path).toMatchObject({ file: ".claude/CLAUDE.md", line: 1 });
+      expect(finding!.message, path).toContain("mentions AGENTS.md");
+      expect(finding!.fixHint, path).toContain("`@../AGENTS.md`");
+    }
+  });
+
+  it("keeps the old message when the file names no AGENTS.md, or another one", () => {
+    for (const text of [
+      "# my rules",
+      "See api/AGENTS.md for the API.",
+      "See https://example.com/AGENTS.md.",
+      "See [theirs](https://example.com/x/AGENTS.md).",
+      "See OLD-AGENTS.md or AGENTS.md.bak.",
+      "```\ncat AGENTS.md\n```",
+      "<!-- AGENTS.md is for other tools -->",
+    ]) {
+      const findings = find({ "CLAUDE.md": `${text}\n` });
+      expect(findings, text).toHaveLength(1);
+      expect(findings[0], text).toMatchObject({ file: "CLAUDE.md", line: 1 });
+      expect(findings[0]!.message, text).toContain("because nothing imports it");
+    }
+  });
+
+  it("reports the shared file that has the mention, and CLAUDE.local.md only when it is alone", () => {
+    const tree = { "CLAUDE.md": "# a\n", ".claude/CLAUDE.md": "# b\n\nSee ../AGENTS.md.\n" };
+    expect(find(tree)[0]).toMatchObject({ file: ".claude/CLAUDE.md", line: 3 });
+    const local = { "CLAUDE.local.md": "\nSee AGENTS.md.\n" };
+    expect(find({ "CLAUDE.md": "# a\n", ...local })[0]).toMatchObject({ file: "CLAUDE.md", line: 1 });
+    const [alone] = find(local);
+    expect(alone).toMatchObject({ file: "CLAUDE.local.md", line: 2 });
+    expect(alone!.fixHint).toContain("run `agentsmd sync`");
+  });
+
+  it("covers a nested AGENTS.md, and says nothing once it is imported", () => {
+    const tree = { "CLAUDE.md": "@AGENTS.md\n", "api/AGENTS.md": "# api" };
+    const [finding, ...rest] = find({ ...tree, "api/CLAUDE.md": "# api\n\nSee [rules](AGENTS.md).\n" });
+    expect(rest).toEqual([]);
+    expect(finding).toMatchObject({ file: "api/CLAUDE.md", line: 3 });
+    expect(finding!.message).toContain("mentions api/AGENTS.md but does not import it");
+    expect(find({ ...tree, "api/CLAUDE.md": "See [rules](AGENTS.md).\n\n@AGENTS.md\n" })).toEqual([]);
+  });
+});
+
 describe("geminiState", () => {
   it("absent without any gemini surface", () => {
     const ctx = ctxFor({ ".git/config": "", "AGENTS.md": "# g" });

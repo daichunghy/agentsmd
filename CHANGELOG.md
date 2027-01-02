@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `github/codeql-action/upload-sarif` workflow example.
 
 ### Changed
+- `claude-ignores-agents` now says so, and points at the line, when a Claude
+  file links or mentions `AGENTS.md` without importing it (#49).
 - CI and publish workflows now SHA-pin third-party actions, set
   `persist-credentials: false`, and declare explicit `timeout-minutes`.
 
