@@ -8,3 +8,13 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    groups:
+      # CodeQL init and analyze share version-specific configuration.
+      codeql-actions:
+        applies-to: version-updates
+        patterns:
+          - github/codeql-action/*
+      codeql-security:
+        applies-to: security-updates
+        patterns:
+          - github/codeql-action/*
