@@ -25,7 +25,21 @@ export interface FileReader {
 }
 
 export interface WriteReader extends FileReader {
+  /** Existing regular file whose inode is shared by more than one directory entry. */
+  isHardLinked(path: string): boolean;
   writeUtf8(path: string, content: string): void;
+}
+
+/** Whether a repository-relative write target or any parent below root is a symlink.
+ * Check each component so missing output files under linked directories are covered too.
+ */
+export function hasLinkedComponent(fs: FileReader, root: string, rel: string): boolean {
+  let path = root;
+  for (const component of rel.split("/")) {
+    path = path === "" ? component : `${path}/${component}`;
+    if (fs.isLink(path)) return true;
+  }
+  return false;
 }
 
 /** Real filesystem implementation. */
@@ -71,6 +85,15 @@ export class RealFs implements WriteReader {
       return realpathSync(path);
     } catch {
       return undefined;
+    }
+  }
+
+  isHardLinked(path: string): boolean {
+    try {
+      const stat = lstatSync(path);
+      return stat.isFile() && stat.nlink > 1;
+    } catch {
+      return false;
     }
   }
 

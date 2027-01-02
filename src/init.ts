@@ -1,4 +1,4 @@
-import type { WriteReader } from "./fs-types.js";
+import { hasLinkedComponent, type WriteReader } from "./fs-types.js";
 
 export interface InitOptions {
   force: boolean;
@@ -50,7 +50,7 @@ export const EXAMPLE_CONFIG = `\
 
 /**
  * Create a starter root AGENTS.md and optionally agentsmd.config.json.
- * Never writes CLAUDE.md, GEMINI.md, or Copilot instruction files.
+ * Skips symbolic links and multiply linked files, and never writes other tools' instruction files.
  */
 export function runInit(
   fs: WriteReader,
@@ -88,8 +88,7 @@ function maybeWrite(
   skipped: string[],
 ): void {
   const path = join(root, rel);
-  const exists = fs.readUtf8(path) !== undefined;
-  if (exists && !force) {
+  if (hasLinkedComponent(fs, root, rel) || fs.isHardLinked(path) || (fs.exists(path) && !force)) {
     skipped.push(rel);
     return;
   }

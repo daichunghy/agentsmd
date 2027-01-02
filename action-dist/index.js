@@ -20566,6 +20566,7 @@ function importLineFor(claudeFile) {
 }
 function brokenStub(fs3, inv) {
   for (const rel of claudeFilesIn(fs3, inv.root, "")) {
+    if (rel.endsWith("CLAUDE.local.md")) continue;
     const text = fs3.readUtf8(joinRel(inv.root, rel)) ?? "";
     const begin = text.indexOf(IMPORT_BEGIN);
     const end = text.indexOf(IMPORT_END);
@@ -21008,6 +21009,14 @@ var RealFs = class {
       return (0, import_node_fs.realpathSync)(path);
     } catch {
       return void 0;
+    }
+  }
+  isHardLinked(path) {
+    try {
+      const stat2 = (0, import_node_fs.lstatSync)(path);
+      return stat2.isFile() && stat2.nlink > 1;
+    } catch {
+      return false;
     }
   }
   writeUtf8(path, content) {
