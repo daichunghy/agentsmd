@@ -87,6 +87,56 @@ describe("dead-command", () => {
     });
   });
 
+  it("checks pnpm shorthand against scripts in any package.json", () => {
+    const ctx = ctxFor({
+      ".git/config": "",
+      "AGENTS.md": [
+        "Run `pnpm build` and `pnpm lint`.",
+        "```sh",
+        "$ pnpm test:unit && pnpm build:docs",
+        "```",
+      ].join("\n"),
+      "package.json": JSON.stringify({ scripts: { build: "tsc" } }),
+      "packages/app/package.json": JSON.stringify({ scripts: { "test:unit": "vitest" } }),
+    });
+    expect(runRules(ctx, [deadCommandRule])).toMatchObject([
+      {
+        ruleId: "dead-command",
+        file: "AGENTS.md",
+        line: 1,
+        severity: "error",
+        message: "`pnpm lint` referenced but not defined in any package.json",
+      },
+      { line: 3, message: "`pnpm build:docs` referenced but not defined in any package.json" },
+    ]);
+  });
+
+  it("skips pnpm built-ins and aliases but still checks explicit run scripts", () => {
+    const ctx = ctxFor({
+      ".git/config": "",
+      "AGENTS.md": [
+        "`pnpm install`, `pnpm add`, `pnpm dlx`, `pnpm exec`, `pnpm remove`, `pnpm update`",
+        "`pnpm audit`, `pnpm test`, `pnpm start`, `pnpm i`, `pnpm rm`, `pnpm up`, `pnpm run`",
+        "`pnpm run install --silent`",
+      ].join("\n"),
+    });
+    expect(runRules(ctx, [deadCommandRule]).map((f) => f.message)).toEqual([
+      "`pnpm run install` referenced but not defined in any package.json",
+    ]);
+  });
+
+  it("skips pnpm options, overrides, non-literal names and extra arguments", () => {
+    const ctx = ctxFor({
+      ".git/config": "",
+      "AGENTS.md": [
+        "`pnpm --version`, `pnpm -r`, `pnpm --filter app build`, `pnpm mode=dev`",
+        "`pnpm $TASK`, `pnpm build-${TARGET}`, `pnpm {{script}}`, `pnpm test:*`",
+        "`pnpm tools/build`, `pnpm tools\\build`, `pnpm missing --watch`, `pnpm missing arg`",
+      ].join("\n"),
+    });
+    expect(runRules(ctx, [deadCommandRule])).toEqual([]);
+  });
+
   it.each(["justfile", "tools/Justfile"])("checks recipes from %s", (file) => {
     const ctx = ctxFor({
       ".git/config": "",
