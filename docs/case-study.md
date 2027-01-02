@@ -40,8 +40,15 @@ Tested read-only against `Echoyard`, `whisperkey`, `node-html-parser`,
 - **Relative `.claude/CLAUDE.md` imports (#48):** `claude-ignores-agents`,
   `stub-broken`, and `sync --adopt` now use `@../AGENTS.md` inside `.claude/`.
 - **`justfile` recipe checking (#52):** contributed by `@SuNeK9` in response
-  to a `good first issue` (#50), extending `dead-command` beyond `npm`/`pnpm`/
-  `yarn`/`bun` scripts and `Makefile` targets.
+  to `good first issue` #50, extending `dead-command` beyond `npm`/`pnpm`/
+  `yarn`/`bun run` and `Makefile` targets. Follow-up #67 narrowed `pnpm`
+  shorthand (#57, also by `@SuNeK9`) back to explicit `pnpm run <script>` so
+  executables like `pnpm tsc` or `pnpm jest` are never falsely flagged.
+- **`Taskfile` task checking (#58, hardened in #67) & prose-only `AGENTS.md`
+  link detection (#60):** contributed by `@PhysBY`, directly addressing the
+  `Podiom` and `pygraphistry` prose-only link pattern surfaced in this audit.
+- **`init --dry-run` (#59):** contributed by `@wakashegepromax`, letting teams
+  preview starter files before writing to disk.
 - **Deterministic SARIF 2.1.0 output (#53):** `agentsmd lint --sarif` emits
   zero-dependency SARIF 2.1.0 for direct upload to GitHub Code Scanning (see
   [`docs/github-action-usage.md`](github-action-usage.md)).
