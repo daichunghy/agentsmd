@@ -87,13 +87,13 @@ describe("dead-command", () => {
     });
   });
 
-  it("checks pnpm shorthand against scripts in any package.json", () => {
+  it("checks explicit pnpm run against scripts in any package.json", () => {
     const ctx = ctxFor({
       ".git/config": "",
       "AGENTS.md": [
-        "Run `pnpm build` and `pnpm lint`.",
+        "Run `pnpm run build` and `pnpm run lint`.",
         "```sh",
-        "$ pnpm test:unit && pnpm build:docs",
+        "$ pnpm run test:unit && pnpm run build:docs",
         "```",
       ].join("\n"),
       "package.json": JSON.stringify({ scripts: { build: "tsc" } }),
@@ -105,9 +105,20 @@ describe("dead-command", () => {
         file: "AGENTS.md",
         line: 1,
         severity: "error",
-        message: "`pnpm lint` referenced but not defined in any package.json",
+        message: "`pnpm run lint` referenced but not defined in any package.json",
       },
-      { line: 3, message: "`pnpm build:docs` referenced but not defined in any package.json" },
+      { line: 3, message: "`pnpm run build:docs` referenced but not defined in any package.json" },
+    ]);
+  });
+
+  it("does not treat valid pnpm executable shorthand as missing package scripts", () => {
+    const ctx = ctxFor({
+      ".git/config": "",
+      "AGENTS.md": "`pnpm jest` `pnpm tsc` `pnpm custom-tool` `pnpm run missing`",
+      "package.json": JSON.stringify({ devDependencies: { jest: "^30.0.0", typescript: "^7.0.0" } }),
+    });
+    expect(runRules(ctx, [deadCommandRule]).map((f) => f.message)).toEqual([
+      "`pnpm run missing` referenced but not defined in any package.json",
     ]);
   });
 
@@ -248,6 +259,28 @@ describe("dead-command", () => {
         message: "`task missing:task` referenced but no such task exists",
       },
     ]);
+  });
+
+  it.each(["Taskfile.dist.yml", "taskfile.dist.yaml"])("checks default tasks in %s", (file) => {
+    expect(taskMessages("`task build` `task gone`", TASKFILE, file)).toEqual([
+      "`task gone` referenced but no such task exists",
+    ]);
+  });
+
+  it("does not report tasks supplied by a local override", () => {
+    const ctx = ctxFor({
+      ".git/config": "",
+      "AGENTS.md": "`task deploy` `task gone`",
+      "Taskfile.yml": "tasks:\n  build: make\n",
+      "Taskfile.override.yml": "tasks:\n  deploy: make deploy\n",
+    });
+    expect(runRules(ctx, [deadCommandRule]).map((f) => f.message)).toEqual([
+      "`task gone` referenced but no such task exists",
+    ]);
+  });
+
+  it.each(["aliases: ['start:*']", "aliases:\n      - 'start:*'"])("does not assert wildcard alias is missing (%s)", (aliases) => {
+    expect(taskMessages("`task start:api`", "tasks:\n  start:\n    " + aliases + "\n")).toEqual([]);
   });
 
   it("does not count other Taskfile keys as tasks", () => {

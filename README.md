@@ -73,7 +73,7 @@ CLAUDE.md:1 warning claude-ignores-agents — Claude Code reads CLAUDE.md and ne
 | Rule | Level | Catches |
 | --- | --- | --- |
 | `dead-path` | error | a path in backticks that is gone |
-| `dead-command` | error | `npm run x`, `make x`, `just x` or `task x`, written as code, that is not defined |
+| `dead-command` | error | `npm run x`, `pnpm run x`, `make x`, `just x` or `task x`, written as code, that is not defined |
 | `codex-budget-overflow` | error | more than 32 KiB of instructions, which Codex truncates |
 | `claude-ignores-agents` | warning | an `AGENTS.md` that a `CLAUDE.md` hides from Claude Code |
 | `gemini-unwired` | warning | Gemini CLI set up but not reading `AGENTS.md` |
@@ -83,6 +83,8 @@ CLAUDE.md:1 warning claude-ignores-agents — Claude Code reads CLAUDE.md and ne
 | `claude-length-warn` | warning | `CLAUDE.md` over about 200 lines |
 | `todo-rot` | warning | TODO or FIXME an agent may act on |
 | `absolute-path-portability` | warning | a path that only exists on one machine |
+
+For pnpm, the rule checks explicit `pnpm run <script>` only: [shorthand may invoke an executable](https://pnpm.io/cli/exec), not a package script. For Task, it recognizes the [standard, .dist and .override Taskfile names](https://taskfile.dev/docs/guide/running-tasks#choose-a-file-name) and avoids declaring a task missing when wildcard names or aliases prevent complete enumeration.
 
 A linter that cries wolf gets switched off, so `dead-path` ignores branch
 names, package names, routes, placeholders and generated folders, and a path

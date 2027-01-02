@@ -20077,93 +20077,6 @@ function codeCommands(text) {
 // src/rules/dead-command.ts
 var RUNNERS = /* @__PURE__ */ new Set(["npm", "pnpm", "yarn", "bun"]);
 var NAME = /^[\w][\w:.-]*[\w]$|^\w$/;
-var PNPM_VERBS = /* @__PURE__ */ new Set([
-  "access",
-  "add",
-  "adduser",
-  "approve-builds",
-  "audit",
-  "bin",
-  "c",
-  "cache",
-  "cat-file",
-  "cat-index",
-  "clean",
-  "completion",
-  "config",
-  "create",
-  "dedupe",
-  "deploy",
-  "deprecate",
-  "dist-tag",
-  "dlx",
-  "doctor",
-  "env",
-  "exec",
-  "fetch",
-  "find-hash",
-  "get",
-  "help",
-  "i",
-  "ignored-builds",
-  "import",
-  "info",
-  "init",
-  "install",
-  "install-test",
-  "it",
-  "licenses",
-  "link",
-  "list",
-  "ln",
-  "login",
-  "logout",
-  "ls",
-  "org",
-  "outdated",
-  "owner",
-  "pack",
-  "patch",
-  "patch-commit",
-  "patch-remove",
-  "ping",
-  "profile",
-  "prune",
-  "publish",
-  "rb",
-  "rebuild",
-  "recursive",
-  "remove",
-  "rm",
-  "root",
-  "rt",
-  "run",
-  "run-script",
-  "runtime",
-  "search",
-  "self-update",
-  "server",
-  "set",
-  "setup",
-  "show",
-  "stage",
-  "start",
-  "store",
-  "t",
-  "team",
-  "test",
-  "token",
-  "uninstall",
-  "unlink",
-  "unpublish",
-  "up",
-  "update",
-  "upgrade",
-  "version",
-  "view",
-  "whoami",
-  "why"
-]);
 var JUST_VERBS = /* @__PURE__ */ new Set([
   "choose",
   "completions",
@@ -20219,7 +20132,7 @@ function taskNames(text) {
       names.push(unquote(line.replace(/^-\s*/, "").replace(/\s#.*$/, "")));
     }
   }
-  return names;
+  return names.some((name) => name.includes("*")) ? void 0 : names;
 }
 function unquote(value) {
   return value.trim().replace(/^(["'])(.*)\1$/, "$2");
@@ -20261,7 +20174,7 @@ function definedCommands(ctx) {
       for (const m of text.matchAll(/^(?:alias|mod\??)[ \t]+([\w-]+)/gm)) {
         recipes.add(m[1]);
       }
-    } else if (/^[Tt]askfile\.ya?ml$/.test(base)) {
+    } else if (/^[Tt]askfile(?:\.(?:dist|override))?\.ya?ml$/.test(base)) {
       const text = ctx.fs.readUtf8(joinRel(ctx.inv.root, file));
       const names = text === void 0 ? void 0 : taskNames(text);
       if (names === void 0) {
@@ -20300,13 +20213,6 @@ var deadCommandRule = {
             report(
               `\`${bin} run ${script}\` referenced but not defined in any package.json`,
               `add a "${script}" script or update the instruction`
-            );
-          }
-        } else if (bin === "pnpm" && words.length === 2) {
-          if (NAME.test(verb) && !PNPM_VERBS.has(verb) && !defined.scripts.has(verb)) {
-            report(
-              `\`pnpm ${verb}\` referenced but not defined in any package.json`,
-              `add a "${verb}" script or update the instruction`
             );
           }
         } else if (bin === "npm" && (verb === "test" || verb === "start")) {

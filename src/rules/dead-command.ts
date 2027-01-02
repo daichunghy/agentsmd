@@ -4,20 +4,6 @@ import { joinRel, type Finding, type Rule, type RuleContext } from "./types.js";
 
 const RUNNERS = new Set(["npm", "pnpm", "yarn", "bun"]);
 const NAME = /^[\w][\w:.-]*[\w]$|^\w$/;
-// Built-ins, aliases and commands forwarded to npm take precedence over shorthand scripts.
-const PNPM_VERBS = new Set([
-  "access", "add", "adduser", "approve-builds", "audit", "bin", "c", "cache",
-  "cat-file", "cat-index", "clean", "completion", "config", "create", "dedupe",
-  "deploy", "deprecate", "dist-tag", "dlx", "doctor", "env", "exec", "fetch",
-  "find-hash", "get", "help", "i", "ignored-builds", "import", "info", "init",
-  "install", "install-test", "it", "licenses", "link", "list", "ln", "login",
-  "logout", "ls", "org", "outdated", "owner", "pack", "patch", "patch-commit",
-  "patch-remove", "ping", "profile", "prune", "publish", "rb", "rebuild",
-  "recursive", "remove", "rm", "root", "rt", "run", "run-script", "runtime",
-  "search", "self-update", "server", "set", "setup", "show", "stage", "start",
-  "store", "t", "team", "test", "token", "uninstall", "unlink", "unpublish",
-  "up", "update", "upgrade", "version", "view", "whoami", "why",
-]);
 const JUST_VERBS = new Set([
   "choose", "completions", "dump", "edit", "evaluate", "fmt", "help", "init",
   "list", "show", "summary", "version",
@@ -68,7 +54,9 @@ function taskNames(text: string): string[] | undefined {
       names.push(unquote(line.replace(/^-\s*/, "").replace(/\s#.*$/, "")));
     }
   }
-  return names;
+  // Task supports wildcard aliases as well as wildcard task names.
+  // This lightweight parser cannot exhaustively enumerate either.
+  return names.some((name) => name.includes("*")) ? undefined : names;
 }
 
 function unquote(value: string): string {
@@ -127,7 +115,7 @@ function definedCommands(ctx: RuleContext): DefinedCommands {
       for (const m of text.matchAll(/^(?:alias|mod\??)[ \t]+([\w-]+)/gm)) {
         recipes.add(m[1]!);
       }
-    } else if (/^[Tt]askfile\.ya?ml$/.test(base)) {
+    } else if (/^[Tt]askfile(?:\.(?:dist|override))?\.ya?ml$/.test(base)) {
       const text = ctx.fs.readUtf8(joinRel(ctx.inv.root, file));
       const names = text === undefined ? undefined : taskNames(text);
       if (names === undefined) {
@@ -163,18 +151,13 @@ export const deadCommandRule: Rule = {
             fixHint,
           });
         };
+        // pnpm shorthand can run a script or any executable (pnpm exec is optional).
+        // Only explicit run commands prove that a package script is intended.
         if (RUNNERS.has(bin) && verb === "run") {
           if (script !== undefined && NAME.test(script) && !defined.scripts.has(script)) {
             report(
               `\`${bin} run ${script}\` referenced but not defined in any package.json`,
               `add a "${script}" script or update the instruction`,
-            );
-          }
-        } else if (bin === "pnpm" && words.length === 2) {
-          if (NAME.test(verb) && !PNPM_VERBS.has(verb) && !defined.scripts.has(verb)) {
-            report(
-              `\`pnpm ${verb}\` referenced but not defined in any package.json`,
-              `add a "${verb}" script or update the instruction`,
             );
           }
         } else if (bin === "npm" && (verb === "test" || verb === "start")) {

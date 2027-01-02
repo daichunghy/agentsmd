@@ -25,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `persist-credentials: false`, and declare explicit `timeout-minutes`.
 
 ### Fixed
+- Avoid false missing-script errors on pnpm executable shorthand; explicit
+  run commands remain checked. Recognize Taskfile .dist and .override variants
+  and avoid false positives for wildcard aliases.
 - `claude-ignores-agents`, `stub-broken`, and `sync --adopt` now use
   `@../AGENTS.md` (instead of `@AGENTS.md`) for `.claude/CLAUDE.md`, matching
   how Claude Code resolves `@import` paths relative to the importing file.
