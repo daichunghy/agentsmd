@@ -20409,6 +20409,7 @@ function importLineFor(claudeFile) {
 }
 function brokenStub(fs3, inv) {
   for (const rel of claudeFilesIn(fs3, inv.root, "")) {
+    if (rel.endsWith("CLAUDE.local.md")) continue;
     const text = fs3.readUtf8(joinRel(inv.root, rel)) ?? "";
     const begin = text.indexOf(IMPORT_BEGIN);
     const end = text.indexOf(IMPORT_END);

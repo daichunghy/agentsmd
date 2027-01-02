@@ -34,6 +34,40 @@ describe("sync claude stub", () => {
     expect(claudeState(fs, inv)).toBe("wired");
   });
 
+  it("repairs only the managed import, preserving surrounding instructions and CRLF", () => {
+    const broken = IMPORT_BLOCK.replace("@AGENTS.md", "@OLD.md").replaceAll("\n", "\r\n");
+    const prefix = "# Team rules\r\nKeep release notes.\r\n\r\n";
+    const suffix = "\r\n<!-- agentsmd:begin:claude-only -->\r\nCustom rule\r\n<!-- agentsmd:end:claude-only -->\r\n\r\nKeep local conventions.\r\n";
+    const before = prefix + broken + suffix;
+    const { fs, inv } = make({ ".git/config": "", "AGENTS.md": "# g\n", "CLAUDE.md": before });
+    const result = runSync(fs, inv, { adopt: false, copilotCopy: false });
+    expect(result.changed).toEqual(["CLAUDE.md"]);
+    expect(fs.readUtf8("CLAUDE.md")).toBe(before.replace("@OLD.md", "@AGENTS.md"));
+    expect(runSync(fs, inv, { adopt: false, copilotCopy: false }).changed).toEqual([]);
+  });
+
+  it.each([
+    IMPORT_BLOCK.replace("@AGENTS.md", "A handwritten rule."),
+    IMPORT_BLOCK.replace("@AGENTS.md", "@OLD.md") + IMPORT_BLOCK,
+    IMPORT_BLOCK.replace("@AGENTS.md", "@OLD.md\n@OTHER.md"),
+  ])("does not rewrite an ambiguous managed import block", (before) => {
+    const { fs, inv } = make({ ".git/config": "", "AGENTS.md": "# g\n", "CLAUDE.md": before });
+    const result = runSync(fs, inv, { adopt: false, copilotCopy: false });
+    expect(result.changed).toEqual([]);
+    expect(result.notes.join("\n")).toContain("left unchanged");
+    expect(fs.readUtf8("CLAUDE.md")).toBe(before);
+  });
+
+  it("never repairs the personal Claude file, even if it has managed markers", () => {
+    const personal = "# My private instructions\n" + IMPORT_BLOCK.replace("@AGENTS.md", "@OLD.md");
+    const { fs, inv } = make({ ".git/config": "", "AGENTS.md": "# g\n", "CLAUDE.local.md": personal });
+    const result = runSync(fs, inv, { adopt: true, copilotCopy: false });
+    expect(result.changed).toEqual(["CLAUDE.md"]);
+    expect(fs.readUtf8("CLAUDE.local.md")).toBe(personal);
+    expect(fs.readUtf8("CLAUDE.md")).toBe(IMPORT_BLOCK);
+    expect(claudeState(fs, inv)).toBe("wired");
+  });
+
   it("refuses unmanaged files without --adopt and wraps with it", () => {
     const { fs, inv } = make({
       ".git/config": "",

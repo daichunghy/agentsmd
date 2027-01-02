@@ -46,11 +46,26 @@ function buildStub(rel: string, claudeOnly: string | undefined): string {
   return `${block}\n${CLAUDE_ONLY_BEGIN}\n${claudeOnly}${CLAUDE_ONLY_END}\n`;
 }
 
-function extractClaudeOnly(text: string): string | undefined {
-  const begin = text.indexOf(CLAUDE_ONLY_BEGIN);
-  const end = text.indexOf(CLAUDE_ONLY_END);
-  if (begin === -1 || end === -1 || end < begin) return undefined;
-  return text.slice(begin + CLAUDE_ONLY_BEGIN.length, end);
+/** Replace just one unambiguous managed import block, leaving all other bytes intact. */
+function repairImportBlock(text: string, rel: string): string | undefined {
+  const begin = text.indexOf(IMPORT_BEGIN);
+  const end = text.indexOf(IMPORT_END);
+  if (begin < 0 || end < begin ||
+      begin !== text.lastIndexOf(IMPORT_BEGIN) || end !== text.lastIndexOf(IMPORT_END)) {
+    return undefined;
+  }
+  const before = text.slice(0, begin);
+  const after = text.slice(end + IMPORT_END.length);
+  if ((before !== "" && !before.endsWith("\n")) ||
+      (after !== "" && !/^\r?\n/.test(after))) return undefined;
+  const body = text.slice(begin + IMPORT_BEGIN.length, end);
+  const newline = body.match(/^\r?\n/)?.[0];
+  if (newline === undefined || !body.endsWith("\n")) return undefined;
+  // A missing or single old import is repairable; prose or multiple imports
+  // may be handwritten and must not be discarded automatically.
+  const old = body.trim();
+  if (old !== "" && !/^@\S+$/.test(old)) return undefined;
+  return before + IMPORT_BEGIN + newline + importLineFor(rel) + newline + IMPORT_END + after;
 }
 
 function ensureTrailingNewline(text: string): string {
@@ -109,8 +124,12 @@ function syncClaude(fs: WriteReader, inv: RepoInventory, opts: SyncOptions, out:
   const rootFiles = claudeFilesIn(fs, inv.root, "");
   if (state === "broken") {
     const rel = brokenStub(fs, inv)!;
-    const only = extractClaudeOnly(fs.readUtf8(joinRel(inv.root, rel)) ?? "");
-    write(fs, inv, rel, buildStub(rel, only === undefined ? undefined : ensureTrailingNewline(only)), out);
+    const repaired = repairImportBlock(fs.readUtf8(joinRel(inv.root, rel)) ?? "", rel);
+    if (repaired === undefined) {
+      out.notes.push(`agentsmd: ${rel} has an ambiguous managed import block; left unchanged, repair the import manually`);
+    } else {
+      write(fs, inv, rel, repaired, out);
+    }
   } else if (state === "native" && opts.claudeStub === true) {
     write(fs, inv, "CLAUDE.md", importBlock("CLAUDE.md"), out);
   } else if (state === "ignored") {

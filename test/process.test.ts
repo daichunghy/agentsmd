@@ -218,6 +218,22 @@ describe("process release gate", () => {
     expect(existsSync(missing)).toBe(false);
   });
 
+  it("sync repairs only shared import markers and preserves personal instructions", () => {
+    const repo = mkdtempSync(join(tmpdir(), "agentsmd-repair-"));
+    mkdirSync(join(repo, ".git"));
+    writeFileSync(join(repo, "AGENTS.md"), "# instructions\n");
+    const block = "<!-- agentsmd:begin:import -->\r\n@OLD.md\r\n<!-- agentsmd:end:import -->\r\n";
+    const shared = "# Team rules\r\n" + block + "\r\nKeep this note.\r\n";
+    const personal = "# Personal rules\r\n" + block;
+    writeFileSync(join(repo, "CLAUDE.md"), shared);
+    writeFileSync(join(repo, "CLAUDE.local.md"), personal);
+    const bin = `node ${join(process.cwd(), "dist", "main.js")}`;
+    expect(run(`${bin} sync --adopt`, repo).code).toBe(0);
+    expect(readFileSync(join(repo, "CLAUDE.md"), "utf8")).toBe(shared.replace("@OLD.md", "@AGENTS.md"));
+    expect(readFileSync(join(repo, "CLAUDE.local.md"), "utf8")).toBe(personal);
+    expect(run(`${bin} sync --adopt`, repo).out).not.toContain("wrote ");
+  });
+
   it("sync prints sync --adopt for unmanaged CLAUDE.md and is silent on the next run", () => {
     const tmp = mkdtempSync(join(tmpdir(), "agentsmd-adopt-"));
     cpSync(join(process.cwd(), "fixtures", "adopt"), tmp, { recursive: true });

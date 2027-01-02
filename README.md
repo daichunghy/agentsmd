@@ -107,7 +107,10 @@ Claude Code v2.1.277 and later reads `AGENTS.md` by itself, until a
 - `AGENTS.md` in Gemini CLI's `context.fileName`
 
 It never writes `AGENTS.md`, never writes through a symlink (including linked
-parent directories) or a file with multiple hard links, and never replaces a file you wrote. Use `--claude-stub` if your team runs an older Claude Code.
+parent directories) or a file with multiple hard links, and never replaces a file you wrote. When repairing a managed Claude import,
+it preserves text outside the import block and leaves ambiguous blocks for
+manual repair. Personal `CLAUDE.local.md` is never rewritten. Use
+`--claude-stub` if your team runs an older Claude Code.
 
 ## GitHub Action
 

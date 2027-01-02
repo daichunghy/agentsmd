@@ -42,6 +42,8 @@ export function importLineFor(claudeFile: string): string {
 /** The agentsmd-managed file with a damaged import block, if any. */
 export function brokenStub(fs: FileReader, inv: RepoInventory): string | undefined {
   for (const rel of claudeFilesIn(fs, inv.root, "")) {
+    // Personal instructions are never an automatically repaired managed stub.
+    if (rel.endsWith("CLAUDE.local.md")) continue;
     const text = fs.readUtf8(joinRel(inv.root, rel)) ?? "";
     const begin = text.indexOf(IMPORT_BEGIN);
     const end = text.indexOf(IMPORT_END);
